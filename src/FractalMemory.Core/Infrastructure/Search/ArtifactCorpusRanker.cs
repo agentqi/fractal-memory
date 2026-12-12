@@ -16,10 +16,11 @@ internal static partial class ArtifactCorpusRanker
     [GeneratedRegex(@"[\p{L}\p{N}]+")]
     private static partial Regex WordRegex();
 
-    private sealed record ArtifactTerms(SearchableArtifact Artifact, int WordCount, Dictionary<string, int> Frequency);
+    internal sealed record Passage(int Line, int WordCount, string[] Words, string[] Previous);
+    internal sealed record ArtifactTerms(MemoryNode Node, string FileName, string Hash, int WordCount,
+        Dictionary<string, int> Frequency, IReadOnlyList<Passage> Passages);
 
-    public static IReadOnlyList<(MemoryNode Node, SnippetCandidate Candidate)> Rank(
-        IReadOnlyList<SearchableArtifact> artifacts, string query, int snippetLines, CancellationToken cancellationToken)
+    public static HashSet<string> QueryTerms(string query)
     {
         var terms = new HashSet<string>(StringComparer.Ordinal);
         foreach (Match match in WordRegex().Matches(query.ToLowerInvariant()))
@@ -30,19 +31,40 @@ internal static partial class ArtifactCorpusRanker
             }
         }
 
-        if (terms.Count == 0 || artifacts.Count == 0)
-        {
-            return [];
-        }
+        return terms;
+    }
 
-        var documents = new List<ArtifactTerms>(artifacts.Count);
-        foreach (var artifact in artifacts)
+    // Corpus weights are unknown on the first pass. Keep only compact match statistics,
+    // then reopen the winning documents for their excerpts.
+    public static ArtifactTerms Analyze(SearchableArtifact artifact, HashSet<string> terms, CancellationToken ct)
+    {
+        var frequencies = new Dictionary<string, int>(StringComparer.Ordinal);
+        var passages = new List<Passage>();
+        using var reader = new StringReader(artifact.Content);
+        string[] previous = [];
+        var wordCount = 0;
+        var number = 0;
+        while (reader.ReadLine() is { } line)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var frequencies = CountTerms(artifact.Content, terms, out var length);
-            documents.Add(new ArtifactTerms(artifact, length, frequencies));
+            ct.ThrowIfCancellationRequested();
+            var current = CountTerms(line, terms, out var length);
+            wordCount += length;
+            number++;
+            if (current.Count == 0) { previous = []; continue; }
+            foreach (var (term, count) in current) frequencies[term] = frequencies.GetValueOrDefault(term) + count;
+            var words = current.Keys.ToArray();
+            // Repeated lines with identical coverage and length can never beat the first.
+            var last = passages.LastOrDefault();
+            if (last is null || length != last.WordCount || !words.SequenceEqual(last.Words) || !previous.SequenceEqual(last.Previous))
+                passages.Add(new(number, length, words, previous));
+            previous = words;
         }
+        return new(artifact.Node, artifact.FileName, MemoryMarkdown.Hash(artifact.Content), wordCount, frequencies, passages);
+    }
 
+    public static IEnumerable<(MemoryNode Node, SnippetCandidate Candidate, string Hash)> Rank(
+        List<ArtifactTerms> documents, HashSet<string> terms, CancellationToken cancellationToken)
+    {
         var meanLength = Math.Max(1, documents.Average(document => document.WordCount));
         var weights = new Dictionary<string, double>(StringComparer.Ordinal);
         foreach (var term in terms)
@@ -51,7 +73,6 @@ internal static partial class ArtifactCorpusRanker
             weights[term] = Math.Log(1 + (documents.Count - documentFrequency + 0.5) / (documentFrequency + 0.5));
         }
 
-        var results = new List<(MemoryNode Node, SnippetCandidate Candidate)>();
         foreach (var document in documents)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -60,18 +81,15 @@ internal static partial class ArtifactCorpusRanker
                 continue;
             }
 
-            var artifact = document.Artifact;
-            var lines = MemoryMarkdown.Normalize(artifact.Content).Split('\n');
-            var (anchor, passageScore) = FindPassage(lines, terms, weights);
-            var start = Math.Max(0, anchor - Math.Min(1, snippetLines - 1));
-            var end = Math.Min(lines.Length, start + snippetLines);
-            var snippet = string.Join('\n', lines[start..end]).Trim();
-            if (snippet.Length > 240)
+            var anchor = 1;
+            var passageScore = 0.0;
+            foreach (var passage in document.Passages)
             {
-                var match = WordRegex().Matches(lines[anchor]).FirstOrDefault(m => terms.Contains(NormalizeTerm(m.Value.ToLowerInvariant())));
-                snippet = RetrievalPipeline.ClipMatch(lines[anchor], match?.Index ?? 0);
-                start = anchor;
-                end = anchor + 1;
+                var score = passage.Words.Sum(term => weights[term]) / Math.Sqrt(1 + passage.WordCount / 100.0)
+                    + passage.Previous.Where(term => !passage.Words.Contains(term)).Sum(term => 0.35 * weights[term]);
+                if (score <= passageScore) continue;
+                passageScore = score;
+                anchor = passage.Line;
             }
             var documentScore = ScoreDocument(document, meanLength, weights);
             var breakdown = new Dictionary<string, int>(StringComparer.Ordinal)
@@ -79,12 +97,21 @@ internal static partial class ArtifactCorpusRanker
                 ["artifact_bm25"] = (int)Math.Round(1000 * documentScore),
                 ["passage_term_coverage"] = (int)Math.Round(750 * passageScore),
             };
-            results.Add((artifact.Node, new SnippetCandidate(
-                artifact.FileName, $"{artifact.Node.RelativePath}/{artifact.FileName}",
-                snippet, null, start + 1, end, breakdown)));
+            yield return (document.Node, new SnippetCandidate(
+                document.FileName, $"{document.Node.RelativePath}/{document.FileName}", "", null, anchor, anchor, breakdown), document.Hash);
         }
+    }
 
-        return results;
+    public static SnippetCandidate Excerpt(SnippetCandidate hit, string content, HashSet<string> terms, int snippetLines)
+    {
+        var lines = MemoryMarkdown.Normalize(content).Split('\n');
+        var anchor = hit.StartLine - 1;
+        var start = Math.Max(0, anchor - Math.Min(1, snippetLines - 1));
+        var end = start + Math.Min(lines.Length - start, snippetLines);
+        var snippet = string.Join('\n', lines[start..end]).Trim();
+        if (snippet.Length <= 240) return hit with { Snippet = snippet, StartLine = start + 1, EndLine = end };
+        var match = WordRegex().Matches(lines[anchor]).First(m => terms.Contains(NormalizeTerm(m.Value.ToLowerInvariant())));
+        return hit with { Snippet = RetrievalPipeline.ClipMatch(lines[anchor], match.Index) };
     }
 
     private static double ScoreDocument(ArtifactTerms document, double meanLength, Dictionary<string, double> weights)
@@ -94,30 +121,6 @@ internal static partial class ArtifactCorpusRanker
         var lengthFactor = k1 * (1 - b + b * document.WordCount / meanLength);
         return document.Frequency.Sum(term =>
             weights[term.Key] * (k1 + 1) * term.Value / (term.Value + lengthFactor));
-    }
-
-    private static (int Line, double Score) FindPassage(
-        string[] lines, HashSet<string> terms, Dictionary<string, double> weights)
-    {
-        var bestLine = 0;
-        var bestScore = 0.0;
-        var previous = new Dictionary<string, int>(StringComparer.Ordinal);
-        for (var index = 0; index < lines.Length; index++)
-        {
-            var current = CountTerms(lines[index], terms, out var length);
-            // Reward compatible evidence in neighboring lines without rewarding repetition.
-            var score = current.Keys.Sum(term => weights[term]) / Math.Sqrt(1 + length / 100.0)
-                + previous.Keys.Where(term => !current.ContainsKey(term)).Sum(term => 0.35 * weights[term]);
-            if (score > bestScore && current.Count > 0)
-            {
-                bestLine = index;
-                bestScore = score;
-            }
-
-            previous = current;
-        }
-
-        return (bestLine, bestScore);
     }
 
     private static Dictionary<string, int> CountTerms(string text, HashSet<string> queryTerms, out int length)

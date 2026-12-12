@@ -38,11 +38,13 @@ public sealed class SearchService(
             ?? throw new InvalidOperationException("No FractalMemory repository found.");
         var config = await repositoryService.LoadConfigAsync(repositoryRoot, cancellationToken);
         var normalizedScope = NormalizeScope(scope);
+        var terms = artifactsOnly ? ArtifactCorpusRanker.QueryTerms(query) : null;
+        if (terms is { Count: 0 }) return [];
         var nodes = await nodeService.GetAllNodesAsync(repositoryRoot, cancellationToken, scope: normalizedScope);
         var effectiveLimit = limit ?? config.Retrieval.DiagnosticTopK;
         if (artifactsOnly)
         {
-            return await SearchArtifactCorpusAsync(nodes, query, config.Retrieval.MaxSnippetLines, effectiveLimit, cancellationToken);
+            return await SearchArtifactCorpusAsync(nodes, terms!, config.Retrieval.MaxSnippetLines, effectiveLimit, cancellationToken);
         }
 
         var profile = RetrievalPipeline.BuildQueryProfile(query);
@@ -236,28 +238,33 @@ public sealed class SearchService(
     }
 
     private async Task<IReadOnlyList<SearchResult>> SearchArtifactCorpusAsync(
-        IReadOnlyList<MemoryNode> nodes, string query, int snippetLines, int limit, CancellationToken cancellationToken)
+        IReadOnlyList<MemoryNode> nodes, HashSet<string> terms, int snippetLines, int limit, CancellationToken cancellationToken)
     {
-        var perNode = new IReadOnlyList<SearchableArtifact>[nodes.Count];
-        await Parallel.ForEachAsync(Enumerable.Range(0, nodes.Count), cancellationToken, async (index, token) =>
+        var documents = new List<ArtifactCorpusRanker.ArtifactTerms>();
+        foreach (var node in nodes)
         {
-            var files = new List<SearchableArtifact>();
-            await foreach (var artifact in ReadArtifactsAsync(nodes[index], token))
-            {
-                files.Add(artifact);
-            }
+            await foreach (var file in ReadArtifactsAsync(node, cancellationToken))
+                documents.Add(ArtifactCorpusRanker.Analyze(file, terms, cancellationToken));
+        }
 
-            perNode[index] = files;
-        });
-
-        var artifacts = perNode.SelectMany(files => files).ToArray();
-        return ArtifactCorpusRanker.Rank(artifacts, query, snippetLines, cancellationToken)
+        if (documents.Count == 0) return [];
+        var hits = ArtifactCorpusRanker.Rank(documents, terms, cancellationToken)
             .OrderByDescending(hit => hit.Candidate.Score)
             .ThenBy(hit => hit.Candidate.SourcePath, StringComparer.Ordinal)
             .DistinctBy(hit => hit.Node.RelativePath)
             .Take(limit)
-            .Select(hit => ToResult(hit.Node, hit.Node.Metadata.Title ?? Path.GetFileName(hit.Node.RelativePath), hit.Candidate))
             .ToArray();
+        var results = new List<SearchResult>(hits.Length);
+        foreach (var hit in hits)
+        {
+            var path = RepositoryPathGuard.ResolveContainedPath(hit.Node.FullPath, hit.Candidate.MatchedFile);
+            var content = await ReadArtifactContentAsync(fileSystemService, path, cancellationToken);
+            if (MemoryMarkdown.Hash(content) != hit.Hash)
+                throw new InvalidOperationException("Artifact changed during search. Retry the search.");
+            var candidate = ArtifactCorpusRanker.Excerpt(hit.Candidate, content, terms, snippetLines);
+            results.Add(ToResult(hit.Node, hit.Node.Metadata.Title ?? Path.GetFileName(hit.Node.RelativePath), candidate));
+        }
+        return results;
     }
 
     private async IAsyncEnumerable<SearchableArtifact> ReadArtifactsAsync(

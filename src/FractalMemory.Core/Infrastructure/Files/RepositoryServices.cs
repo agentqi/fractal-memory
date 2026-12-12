@@ -1144,6 +1144,9 @@ public sealed class ValidationService(
             .Select(fileSystemService.GetLastWriteTimeUtc)
             .DefaultIfEmpty(DateTimeOffset.MinValue)
             .Max();
+        var manifest = RepositoryPathGuard.ResolveContainedPath(storageRoot, "indexes/cache/manifest.json");
+        if (fileSystemService.FileExists(manifest) && fileSystemService.GetLastWriteTimeUtc(manifest) > latestIndexWrite)
+            latestIndexWrite = fileSystemService.GetLastWriteTimeUtc(manifest);
         if (config.Indexing.Enabled)
             await InspectIndexesAsync(repositoryRoot, storageRoot, config, issues, cancellationToken);
         if (config.Indexing.Enabled && latestNodeWrite > latestIndexWrite)

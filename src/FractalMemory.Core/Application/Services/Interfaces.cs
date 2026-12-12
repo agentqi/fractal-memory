@@ -66,6 +66,8 @@ public interface IHandoffService
 public interface IIndexService
 {
     Task RefreshAsync(string workingDirectory, CancellationToken cancellationToken);
+    Task RefreshNodeAsync(string workingDirectory, string nodePath, CancellationToken cancellationToken) =>
+        RefreshAsync(workingDirectory, cancellationToken);
 }
 
 public interface IStructuredMemoryService

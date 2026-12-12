@@ -109,41 +109,38 @@ public sealed class MemoryWorkflowService(
         var target = RepositoryPathGuard.ResolveContainedPath(storage, $"{node.RelativePath}/{file}");
         var lockPath = RepositoryPathGuard.ResolveContainedPath(storage, $"indexes/locks/{MemoryMarkdown.Hash(node.RelativePath + "/" + file)}.lock");
         files.CreateDirectory(Path.GetDirectoryName(lockPath)!);
-        await using var lease = await AcquireLockAsync(storage, lockPath, ct);
-        RepositoryPathGuard.EnsureContainedPath(storage, target);
-        var raw = await files.ReadAllTextAsync(target, ct);
-        if (!MemoryMarkdown.Hash(raw).Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Document changed since it was read. Read it again and retry with its current hash.");
-        var updated = update(raw);
-        if (file == node.DecisionsFileName)
+        string updated;
+        await using (await RepositoryLock.AcquireAsync(storage, lockPath, ct))
         {
-            var priorIds = DecisionLog.Parse(raw).Select(d => d.Id);
-            var updatedIds = DecisionLog.Parse(updated).Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
-            if (priorIds.Any(id => !updatedIds.Contains(id)))
-                throw new InvalidOperationException("Updates must preserve managed decision IDs and metadata. Use append with supersedes to replace a decision.");
+            RepositoryPathGuard.EnsureContainedPath(storage, target);
+            var raw = await files.ReadAllTextAsync(target, ct);
+            if (!MemoryMarkdown.Hash(raw).Equals(expectedHash, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Document changed since it was read. Read it again and retry with its current hash.");
+            updated = update(raw);
+            if (file == node.DecisionsFileName)
+            {
+                var priorIds = DecisionLog.Parse(raw).Select(d => d.Id);
+                var updatedIds = DecisionLog.Parse(updated).Select(d => d.Id).ToHashSet(StringComparer.Ordinal);
+                if (priorIds.Any(id => !updatedIds.Contains(id)))
+                    throw new InvalidOperationException("Updates must preserve managed decision IDs and metadata. Use append with supersedes to replace a decision.");
+            }
+            if (config.Metadata.FrontMatter || MemoryMarkdown.Metadata(raw).Count > 0)
+                updated = MemoryMarkdown.SetMetadata(updated, new Dictionary<string, object?> { ["last_updated"] = clock.UtcNow.ToString("O") });
+            await files.WriteAllTextAsync(target, updated, ct);
         }
-        if (config.Metadata.FrontMatter || MemoryMarkdown.Metadata(raw).Count > 0)
-            updated = MemoryMarkdown.SetMetadata(updated, new Dictionary<string, object?> { ["last_updated"] = clock.UtcNow.ToString("O") });
-        await files.WriteAllTextAsync(target, updated, ct);
-        var warnings = await RefreshAfterWriteAsync(root, config, ct);
+        var warnings = await RefreshAfterWriteAsync(root, config, ct, node.RelativePath);
         return new(Document(node.RelativePath, file, updated, null), warnings, decisionId);
     }
 
-    private static async Task<FileStream> AcquireLockAsync(string storage, string path, CancellationToken ct)
-    {
-        for (var attempt = 0; ; attempt++)
-        {
-            ct.ThrowIfCancellationRequested();
-            RepositoryPathGuard.EnsureContainedPath(storage, path);
-            try { return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-            catch (IOException) when (attempt < 100) { await Task.Delay(50, ct); }
-        }
-    }
-
-    private async Task<IReadOnlyList<string>> RefreshAfterWriteAsync(string root, RepositoryConfig config, CancellationToken ct)
+    private async Task<IReadOnlyList<string>> RefreshAfterWriteAsync(string root, RepositoryConfig config, CancellationToken ct, string? nodePath = null)
     {
         if (!config.Indexing.Enabled || !config.Indexing.RefreshOnWrite) return [];
-        try { await indexes.RefreshAsync(root, ct); return []; }
+        try
+        {
+            if (nodePath is null) await indexes.RefreshAsync(root, ct);
+            else await indexes.RefreshNodeAsync(root, nodePath, ct);
+            return [];
+        }
         catch (Exception exception) when (exception is IOException or InvalidOperationException or OperationCanceledException or UnauthorizedAccessException)
         { return [$"Content was saved, but index refresh did not complete: {exception.Message} Run 'fm doctor --repair'."]; }
     }
@@ -374,7 +371,7 @@ public sealed class MemoryWorkflowService(
         NodeService.EnsureDiscoverable(storage, RepositoryPathGuard.ResolveContainedPath(storage, path), config);
         var importLock = RepositoryPathGuard.ResolveContainedPath(storage, "indexes/locks/import.lock");
         if (apply) files.CreateDirectory(Path.GetDirectoryName(importLock)!);
-        await using var lease = apply ? await AcquireLockAsync(storage, importLock, ct) : null;
+        await using var lease = apply ? await RepositoryLock.AcquireAsync(storage, importLock, ct) : null;
         var hash = MemoryMarkdown.Hash(content);
         var conflicts = new List<string>();
         if (files.DirectoryExists(RepositoryPathGuard.ResolveContainedPath(storage, path))) conflicts.Add($"Node '{path}' already exists; choose a new node path.");
