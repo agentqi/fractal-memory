@@ -268,7 +268,7 @@ public sealed class SearchService(
         {
             cancellationToken.ThrowIfCancellationRequested();
             RepositoryPathGuard.EnsureContainedPath(node.FullPath, path);
-            if (IsSearchableArtifact(path))
+            if (ImportedSourceRules.IsSupported(path))
             {
                 var relative = Path.GetRelativePath(directory, path).Replace(Path.DirectorySeparatorChar, '/');
                 yield return new SearchableArtifact(node, $"artifacts/{relative}",
@@ -323,21 +323,13 @@ public sealed class SearchService(
             Title = title,
             MatchedFile = candidate.MatchedFile,
             SourcePath = candidate.SourcePath,
-            Snippet = candidate.Snippet.Length > 240 ? candidate.Snippet[..240] + "..." : candidate.Snippet,
+            Snippet = candidate.Snippet,
             SectionHeading = candidate.SectionHeading,
             StartLine = RetrievalPipeline.ToSourceLine(node, candidate.MatchedFile, candidate.StartLine),
             EndLine = RetrievalPipeline.ToSourceLine(node, candidate.MatchedFile, candidate.EndLine),
             Score = candidate.Score,
             ScoreBreakdown = candidate.Breakdown,
         };
-
-    private static bool IsSearchableArtifact(string path)
-    {
-        var extension = Path.GetExtension(path);
-        return extension.Equals(".md", StringComparison.OrdinalIgnoreCase) ||
-            extension.Equals(".html", StringComparison.OrdinalIgnoreCase) ||
-            extension.Equals(".htm", StringComparison.OrdinalIgnoreCase);
-    }
 
     private async Task<IReadOnlyDictionary<string, string>> LoadPathTitlesAsync(string storageRoot, CancellationToken cancellationToken)
     {
@@ -370,7 +362,7 @@ public sealed class SearchService(
         foreach (var path in fileSystemService.EnumerateFiles(storageRoot, "*", SearchOption.AllDirectories))
         {
             RepositoryPathGuard.EnsureContainedPath(storageRoot, path);
-            if (!IsSearchableArtifact(path) || NodeService.IsExcludedNodeContent(storageRoot, path, handoffDirectory))
+            if (!NodeService.IsContentExtension(path) || NodeService.IsExcludedNodeContent(storageRoot, path, handoffDirectory))
             {
                 continue;
             }

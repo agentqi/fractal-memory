@@ -48,7 +48,7 @@ internal static partial class RetrievalPipeline
         RegexOptions.IgnoreCase)]
     private static partial Regex DateRegex();
 
-    [GeneratedRegex(@"[^a-z0-9/\-\s]")]
+    [GeneratedRegex(@"[^\p{L}\p{M}\p{N}/\-\s]")]
     private static partial Regex NonAlphaRegex();
 
     private static readonly string[] TemporalQueryMarkers =
@@ -123,6 +123,7 @@ internal static partial class RetrievalPipeline
             {
                 var startLine = Math.Max(section.StartLine, item.LineNumber - Math.Min(1, maxSnippetLines - 1));
                 var endLine = Math.Min(section.EndLine, startLine + maxSnippetLines - 1);
+                var matchedLine = section.Lines[item.LineNumber - section.StartLine];
                 var snippetLines = section.Lines.Skip(startLine - section.StartLine).Take(endLine - startLine + 1)
                     .Where(line => !string.IsNullOrWhiteSpace(line))
                     .ToArray();
@@ -137,10 +138,18 @@ internal static partial class RetrievalPipeline
                     continue;
                 }
 
+                var snippet = string.Join(Environment.NewLine, snippetLines).Trim();
+                if (snippet.Length > 240)
+                {
+                    var position = profile.Terms.Select(term => matchedLine.IndexOf(term, StringComparison.OrdinalIgnoreCase))
+                        .Where(index => index >= 0).DefaultIfEmpty(0).Min();
+                    snippet = ClipMatch(matchedLine, position);
+                    startLine = endLine = item.LineNumber;
+                }
                 candidates.Add(new SnippetCandidate(
                     fileName,
                     sourcePath,
-                    string.Join(Environment.NewLine, snippetLines).Trim(),
+                    snippet,
                     section.Heading,
                     startLine,
                     endLine,
@@ -153,6 +162,16 @@ internal static partial class RetrievalPipeline
             .ThenBy(candidate => candidate.SourcePath, StringComparer.Ordinal)
             .DistinctBy(candidate => $"{candidate.SourcePath}|{candidate.SectionHeading}|{candidate.Snippet}")
             .ToArray();
+    }
+
+    internal static string ClipMatch(string line, int position)
+    {
+        if (line.Length <= 240) return line.Trim();
+        var start = Math.Clamp(position - 80, 0, line.Length - 238);
+        var end = start + 238;
+        if (char.IsLowSurrogate(line[start])) start++;
+        if (end < line.Length && char.IsLowSurrogate(line[end])) end--;
+        return (start > 0 ? "…" : "") + line[start..end] + (end < line.Length ? "…" : "");
     }
 
     public static IReadOnlyList<SearchResult> BuildNodeEvidenceResults(MemoryNode node, int maxSnippetLines)
@@ -186,7 +205,8 @@ internal static partial class RetrievalPipeline
             return;
         }
 
-        var managedDecisions = fileName == node.DecisionsFileName ? DecisionLog.Read(content, hasFrontMatter: false) : [];
+        IReadOnlyList<DecisionEntry> managedDecisions = [];
+        if (fileName == node.DecisionsFileName && !DecisionLog.TryRead(content, out managedDecisions)) return;
         var activeHeadings = managedDecisions.Where(d => d.Status == "active").Select(d => $"Decision {d.Id}").ToHashSet(StringComparer.Ordinal);
         var knowledge = MemoryMarkdown.Knowledge(content);
         var candidateSections = managedDecisions.Count == 0 ? ParseSections(knowledge)
@@ -234,7 +254,7 @@ internal static partial class RetrievalPipeline
     internal static int? ToSourceLine(MemoryNode node, string fileName, int line)
     {
         // HTML is converted to semantic text; its generated line numbers are not source coordinates.
-        if (!Path.GetExtension(fileName).Equals(".md", StringComparison.OrdinalIgnoreCase))
+        if (Path.GetExtension(fileName).ToLowerInvariant() is not (".md" or ".txt"))
         {
             return null;
         }
@@ -296,7 +316,8 @@ internal static partial class RetrievalPipeline
         {
             breakdown["exact_date_match"] = 220;
         }
-        else if (profile.AsksWhen && snippetDates.Count > 0)
+        else if (profile.AsksWhen && snippetDates.Count > 0 &&
+            (profile.Terms.Count == 0 || entityOverlap > 0 || phraseMatches > 0))
         {
             breakdown["normalized_date_match"] = 150;
         }
@@ -340,7 +361,7 @@ internal static partial class RetrievalPipeline
             breakdown["thematic_only_penalty"] = -60;
         }
 
-        if (section.Heading.Contains("timeline", StringComparison.OrdinalIgnoreCase) && profile.AsksWhen)
+        if (hasContentSignal && section.Heading.Contains("timeline", StringComparison.OrdinalIgnoreCase) && profile.AsksWhen)
         {
             breakdown["timeline_date_bonus"] = 30;
         }

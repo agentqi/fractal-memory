@@ -33,7 +33,7 @@ public sealed class HumanFormatter : IHumanFormatter
         $"Initialized FractalMem repository at {Path.Combine(repositoryRoot, ".fractal-memory")}";
 
     public string FormatNodeCreated(MemoryNode node) =>
-        $"Created node {node.RelativePath}";
+        string.Join(Environment.NewLine, new[] { $"Created node {node.RelativePath}" }.Concat(node.Warnings));
 
     public string FormatOpen(OpenNodeResult result)
     {

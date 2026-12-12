@@ -100,7 +100,7 @@ internal static class WorkflowCommands
         {
             var sourcePath = Path.GetFullPath(p.GetRequiredValue(source));
             var text = await File.ReadAllTextAsync(sourcePath, ct);
-            return await service.ImportAsync(Environment.CurrentDirectory, p.GetRequiredValue(destination), sourcePath, text, File.GetLastWriteTimeUtc(sourcePath), p.GetValue(apply), ct);
+            return await service.ImportAsync(Environment.CurrentDirectory, p.GetRequiredValue(destination), Path.GetFileName(sourcePath), text, File.GetLastWriteTimeUtc(sourcePath), p.GetValue(apply), ct);
         }));
         root.Subcommands.Add(import);
     }

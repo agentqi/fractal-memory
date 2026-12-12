@@ -34,8 +34,23 @@ public sealed class RepositoryService(
                 $"Cannot initialize because FractalMem storage already exists at '{repositoryRoot}' without a valid config.yaml.");
         }
 
-        RepositoryPathGuard.CreateContainedDirectory(workingDirectory, ".fractal-memory", fileSystemService);
+        cancellationToken.ThrowIfCancellationRequested();
+        var stage = RepositoryPathGuard.CreateContainedDirectory(workingDirectory, $".fm-init-{Guid.NewGuid():N}", fileSystemService);
+        try
+        {
+            await PopulateAsync(stage, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            fileSystemService.MoveDirectory(stage, repositoryRoot);
+            return repositoryRoot;
+        }
+        finally
+        {
+            if (fileSystemService.DirectoryExists(stage)) fileSystemService.DeleteDirectory(stage);
+        }
+    }
 
+    private async Task PopulateAsync(string repositoryRoot, CancellationToken cancellationToken)
+    {
         foreach (var relativeDirectory in new[]
         {
             "root",
@@ -91,8 +106,6 @@ public sealed class RepositoryService(
         await fileSystemService.WriteAllTextAsync(Path.Combine(repositoryRoot, "indexes", "aliases.yaml"), "{}" + Environment.NewLine, cancellationToken);
         await fileSystemService.WriteAllTextAsync(Path.Combine(repositoryRoot, "indexes", "tags.yaml"), "{}" + Environment.NewLine, cancellationToken);
         await fileSystemService.WriteAllTextAsync(Path.Combine(repositoryRoot, "indexes", "paths.yaml"), "{}" + Environment.NewLine, cancellationToken);
-
-        return repositoryRoot;
     }
 
     public string? FindRepositoryRoot(string startDirectory)
@@ -249,6 +262,7 @@ public sealed class NodeService(
         }
 
         var config = await repositoryService.LoadConfigAsync(repositoryRoot, cancellationToken);
+        EnsureDiscoverable(storageRoot, fullPath, config);
         var templates = await templateService.GetNodeTemplatesAsync(
             repositoryRoot,
             Path.GetFileName(normalizedPath),
@@ -312,7 +326,7 @@ public sealed class NodeService(
         var config = await repositoryService.LoadConfigAsync(repositoryRoot, cancellationToken);
         var scopedRoot = scope is null ? storageRoot : RepositoryPathGuard.ResolveContainedPath(storageRoot, scope);
         var useCache = !bypassCache && scope is null && config.Indexing.Enabled;
-        var fingerprint = useCache ? ComputeNodeFingerprintForCache(fileSystemService, storageRoot, config.Handoffs.Directory) : null;
+        var fingerprint = useCache ? await ComputeFingerprintAsync(fileSystemService, storageRoot, config.Handoffs.Directory, cancellationToken) : null;
         var cacheKey = Path.GetFullPath(repositoryRoot);
         if (bypassCache) _nodeListingCache.TryRemove(cacheKey, out _);
         if (useCache && _nodeListingCache.TryGetValue(cacheKey, out var cached) && string.Equals(cached.Fingerprint, fingerprint, StringComparison.Ordinal))
@@ -351,47 +365,35 @@ public sealed class NodeService(
         return ordered;
     }
 
-    internal static string ComputeNodeFingerprintForCache(IFileSystemService fileSystem, string storageRoot, string handoffDirectory = "handoffs")
+    internal static async Task<string> ComputeFingerprintAsync(IFileSystemService files, string storage,
+        string handoffs, CancellationToken ct)
     {
-        var entries = new SortedDictionary<string, long>(StringComparer.Ordinal);
-        foreach (var file in EnumerateNodeFingerprintFilesStatic(fileSystem, storageRoot, handoffDirectory))
+        // Preserved timestamps and equal-length edits must invalidate both warm and cold listings.
+        var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var path in files.EnumerateFiles(storage, "*", SearchOption.AllDirectories))
         {
-            RepositoryPathGuard.EnsureContainedPath(storageRoot, file);
-            var relative = Path.GetRelativePath(storageRoot, file).Replace(Path.DirectorySeparatorChar, '/');
-            entries[relative] = fileSystem.GetLastWriteTimeUtc(file).UtcTicks;
+            ct.ThrowIfCancellationRequested();
+            if (!IsContentExtension(path) || Path.GetFileNameWithoutExtension(path) is not ("index" or "state" or "timeline" or "decisions")
+                || IsExcludedNodeContent(storage, path, handoffs)) continue;
+            RepositoryPathGuard.EnsureContainedPath(storage, path);
+            var relative = Path.GetRelativePath(storage, path).Replace(Path.DirectorySeparatorChar, '/');
+            hashes[relative] = MemoryMarkdown.Hash(await files.ReadAllTextAsync(path, ct));
         }
-
-        if (entries.Count == 0)
-        {
-            return "0:empty";
-        }
-
-        var builder = new StringBuilder();
-        foreach (var (path, mtime) in entries)
-        {
-            builder.Append(path).Append('|').Append(mtime).Append('\n');
-        }
-
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(builder.ToString()));
-        return $"{entries.Count}:{Convert.ToHexString(hash)}";
+        return Fingerprint(hashes);
     }
 
-    private static IEnumerable<string> EnumerateNodeFingerprintFilesStatic(IFileSystemService fileSystem, string storageRoot, string handoffDirectory)
+    internal static string Fingerprint(IEnumerable<KeyValuePair<string, string>> entries)
     {
-        foreach (var path in fileSystem.EnumerateFiles(storageRoot, "*", SearchOption.AllDirectories))
-        {
-            if (!IsContentExtension(path))
-            {
-                continue;
-            }
+        var builder = new StringBuilder();
+        foreach (var (path, hash) in entries.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            if (hash.Length > 0) builder.Append(path).Append('|').Append(hash).Append('\n');
+        return MemoryMarkdown.Hash(builder.ToString());
+    }
 
-            if (IsExcludedNodeContent(storageRoot, path, handoffDirectory))
-            {
-                continue;
-            }
-
-            yield return path;
-        }
+    internal static void EnsureDiscoverable(string storage, string destination, RepositoryConfig config)
+    {
+        if (IsExcludedNodeContent(storage, destination, config.Handoffs.Directory))
+            throw new InvalidOperationException("This destination is reserved for repository storage. Choose a discoverable node path.");
     }
 
     internal static bool IsExcludedNodeContent(string storageRoot, string path, string handoffDirectory)
@@ -469,6 +471,9 @@ public sealed class NodeService(
             StateContent = state.Content,
             TimelineContent = timeline.Content,
             DecisionsContent = decisions.Content,
+            Originals = new[] { (indexPath, index), (statePath, state), (timelinePath, timeline), (decisionsPath, decisions) }
+                .Where(pair => pair.Item1 is not null)
+                .ToDictionary(pair => Path.GetFileName(pair.Item1!), pair => pair.Item2.Original ?? pair.Item2.Content, StringComparer.Ordinal),
             SourceHashes = new Dictionary<string, string>(StringComparer.Ordinal)
             {
                 [Path.GetFileName(indexPath)] = index.SourceHash,
@@ -552,6 +557,7 @@ public sealed class NodeService(
             return new ParsedMarkdownDocument
             {
                 Metadata = new NodeMetadata { Title = title },
+                Original = html,
                 Content = HtmlTextExtractor.ToText(html),
                 SourceHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(html))),
             };
@@ -600,11 +606,27 @@ public sealed class ReadService(
         }
 
         var node = await nodeService.GetNodeAsync(repositoryRoot, nodePath, cancellationToken);
+        return await ProjectAsync(repositoryRoot, node, depth.Value, view, cancellationToken);
+    }
+
+    internal static async Task<OpenNodeResult> ProjectSnapshotAsync(IReadService reader, string root, MemoryNode node,
+        RetrievalDepth depth, CancellationToken ct)
+    {
+        if (reader is ReadService service) return await service.ProjectAsync(root, node, depth, NodeViewType.Index, ct);
+        var result = await reader.OpenAsync(root, node.RelativePath, depth, NodeViewType.Index, ct);
+        if (result.CurrentState != node.StateContent && depth == RetrievalDepth.Deep)
+            throw new InvalidOperationException("State changed during retrieval. Retry the request.");
+        return result;
+    }
+
+    private async Task<OpenNodeResult> ProjectAsync(string repositoryRoot, MemoryNode node, RetrievalDepth depth,
+        NodeViewType view, CancellationToken cancellationToken)
+    {
         var children = await nodeService.GetChildNodesAsync(repositoryRoot, node, cancellationToken);
         var structuredState = structuredMemoryService.Parse(node.StateContent, node.RelativePath);
 
         var title = node.Metadata.Title ?? Path.GetFileName(node.RelativePath);
-        var summary = node.Metadata.Summary
+        var summary = StructuredMemoryService.MeaningfulSummary(node)
             ?? structuredState.CurrentObjective
             ?? ExtractSummary(node.IndexContent)
             ?? ExtractSummary(node.StateContent)
@@ -625,7 +647,7 @@ public sealed class ReadService(
             RelativePath = node.RelativePath,
             Title = title,
             Summary = summary,
-            Depth = depth.Value,
+            Depth = depth,
             View = view,
             IndexSummary = showIndex
                 ? TrimToParagraphs(node.IndexContent, depth == RetrievalDepth.Working ? 2 : 3)
@@ -635,8 +657,16 @@ public sealed class ReadService(
             Children = children.Select(child => $"{child.RelativePath} - {child.Metadata.Summary ?? ExtractSummary(child.IndexContent) ?? child.Metadata.Title ?? Path.GetFileName(child.RelativePath)}").ToArray(),
             SuggestedReads = BuildSuggestedReads(node, children),
             RecentTimeline = showTimeline ? ExtractHighlights(node.TimelineContent, 3) : [],
-            RecentDecisions = showDecisions ? ExtractHighlights(node.DecisionsContent, 3) : [],
+            RecentDecisions = showDecisions ? DecisionHighlights(node.DecisionsContent) : [],
         };
+    }
+
+    private static IReadOnlyList<string> DecisionHighlights(string text)
+    {
+        if (!DecisionLog.TryRead(text, out var entries)) return [];
+        return entries.Count == 0
+            ? ExtractHighlights(MemoryMarkdown.Knowledge(text), 3)
+            : entries.Where(d => d.Status == "active").TakeLast(3).Select(d => d.Content).ToArray();
     }
 
     private static string SummarizeWorkingState(string content)
@@ -754,7 +784,7 @@ public sealed class ExportService(
         };
 
         var node = await nodeService.GetNodeAsync(repositoryRoot, nodePath, cancellationToken);
-        var opened = await readService.OpenAsync(workingDirectory, nodePath, depth, NodeViewType.Index, cancellationToken);
+        var opened = await ReadService.ProjectSnapshotAsync(readService, repositoryRoot, node, depth, cancellationToken);
         var evidence = FractalMemory.Core.Infrastructure.Search.SearchService.BuildNodeEvidence(node, config.Retrieval.MaxSnippetLines);
         var answerContext = structuredMemoryService.BuildAnswerContext(
             node,
@@ -791,7 +821,7 @@ public sealed class HandoffService(
             ?? throw new InvalidOperationException("No FractalMemory repository found.");
         var config = await repositoryService.LoadConfigAsync(repositoryRoot, cancellationToken);
         var node = await nodeService.GetNodeAsync(workingDirectory, nodePath, cancellationToken);
-        var opened = await readService.OpenAsync(workingDirectory, nodePath, RetrievalDepth.Deep, NodeViewType.Index, cancellationToken);
+        var opened = await ReadService.ProjectSnapshotAsync(readService, repositoryRoot, node, RetrievalDepth.Deep, cancellationToken);
         var evidence = FractalMemory.Core.Infrastructure.Search.SearchService.BuildNodeEvidence(node, config.Retrieval.MaxSnippetLines);
         var answerContext = structuredMemoryService.BuildAnswerContext(
             node,
@@ -800,8 +830,9 @@ public sealed class HandoffService(
             config.Retrieval.DiagnosticTopK);
         var structuredState = structuredMemoryService.Parse(node.StateContent, node.RelativePath);
 
-        var currentGoal = answerContext.CurrentObjective ?? opened.Summary;
-        var currentState = opened.CurrentState ?? "No current state captured.";
+        var currentGoal = answerContext.CurrentObjective ?? "No objective recorded.";
+        var currentState = MemoryMarkdown.Knowledge(node.StateContent).Trim();
+        if (currentState.Length == 0) currentState = "No current state captured.";
         var openQuestions = structuredState.OpenQuestions.Count > 0
             ? structuredState.OpenQuestions
             : ExtractQuestions(currentState);
@@ -1113,7 +1144,9 @@ public sealed class ValidationService(
             .Select(fileSystemService.GetLastWriteTimeUtc)
             .DefaultIfEmpty(DateTimeOffset.MinValue)
             .Max();
-        if (latestNodeWrite > latestIndexWrite)
+        if (config.Indexing.Enabled)
+            await InspectIndexesAsync(repositoryRoot, storageRoot, config, issues, cancellationToken);
+        if (config.Indexing.Enabled && latestNodeWrite > latestIndexWrite)
         {
             issues.Add(new ValidationIssue
             {
@@ -1126,6 +1159,39 @@ public sealed class ValidationService(
         }
 
         return new ValidationReport { Issues = issues.OrderByDescending(issue => issue.Severity).ThenBy(issue => issue.RelativePath, StringComparer.Ordinal).ToArray() };
+    }
+
+    private async Task InspectIndexesAsync(string root, string storage, RepositoryConfig config,
+        List<ValidationIssue> issues, CancellationToken ct)
+    {
+        void Warn(string name) => issues.Add(new ValidationIssue
+        {
+            Severity = ValidationSeverity.Warning, RelativePath = "indexes",
+            Message = $"{name} is missing, stale or invalid. Run 'fm doctor --repair'.",
+        });
+        var reader = new DeserializerBuilder().Build();
+        foreach (var name in new[] { "paths.yaml", "tags.yaml", "aliases.yaml" })
+        {
+            var path = RepositoryPathGuard.ResolveContainedPath(storage, "indexes/" + name);
+            if (!fileSystemService.FileExists(path)) { Warn(name); continue; }
+            try
+            {
+                var yaml = await fileSystemService.ReadAllTextAsync(path, ct);
+                var valid = name == "paths.yaml"
+                    ? reader.Deserialize<Dictionary<string, string>>(yaml)?.Values.All(v => v is not null)
+                    : reader.Deserialize<Dictionary<string, string[]>>(yaml)?.Values.All(v => v is not null);
+                if (valid != true) Warn(name);
+            }
+            catch (YamlDotNet.Core.YamlException) { Warn(name); }
+        }
+
+        // A freshly initialized repository has index stubs but no cache yet.
+        if (fileSystemService.FileExists(RepositoryPathGuard.ResolveContainedPath(storage, "indexes/cache/manifest.json")))
+        {
+            var fingerprint = await NodeService.ComputeFingerprintAsync(fileSystemService, storage, config.Handoffs.Directory, ct);
+            var cache = new NodeListingCacheReader(repositoryService, fileSystemService);
+            if (await cache.TryLoadAsync(root, fingerprint, ct) is null) Warn("cache/manifest.json");
+        }
     }
 
     private IEnumerable<string> EnumerateMemoryFiles(string storageRoot)

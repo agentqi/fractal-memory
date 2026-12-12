@@ -117,6 +117,9 @@ public sealed class NodeListingCacheReader(
             });
         }
 
+        var actual = NodeService.Fingerprint(nodes.SelectMany(n => n.SourceHashes.Select(pair =>
+            KeyValuePair.Create($"{n.RelativePath}/{pair.Key}", pair.Value))));
+        if (actual != fingerprint) return null;
         return nodes.OrderBy(node => node.RelativePath, StringComparer.Ordinal).ToArray();
     }
 
@@ -133,7 +136,7 @@ public sealed class NodeListingCacheReader(
         return files.All(file =>
             new[] { ".md", ".html", ".htm" }.Any(extension => file.Item2 == file.Item1 + extension) &&
             document.Files.TryGetValue(file.Item2, out var content) && content?.RawContent is not null &&
-            document.FileHashes.ContainsKey(file.Item2) &&
+            document.FileHashes.TryGetValue(file.Item2, out var hash) && hash is not null &&
             document.SourceStartLines.TryGetValue(file.Item2, out var startLine) && startLine > 0);
     }
 

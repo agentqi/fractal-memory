@@ -65,6 +65,14 @@ internal static partial class ArtifactCorpusRanker
             var (anchor, passageScore) = FindPassage(lines, terms, weights);
             var start = Math.Max(0, anchor - Math.Min(1, snippetLines - 1));
             var end = Math.Min(lines.Length, start + snippetLines);
+            var snippet = string.Join('\n', lines[start..end]).Trim();
+            if (snippet.Length > 240)
+            {
+                var match = WordRegex().Matches(lines[anchor]).FirstOrDefault(m => terms.Contains(NormalizeTerm(m.Value.ToLowerInvariant())));
+                snippet = RetrievalPipeline.ClipMatch(lines[anchor], match?.Index ?? 0);
+                start = anchor;
+                end = anchor + 1;
+            }
             var documentScore = ScoreDocument(document, meanLength, weights);
             var breakdown = new Dictionary<string, int>(StringComparer.Ordinal)
             {
@@ -73,7 +81,7 @@ internal static partial class ArtifactCorpusRanker
             };
             results.Add((artifact.Node, new SnippetCandidate(
                 artifact.FileName, $"{artifact.Node.RelativePath}/{artifact.FileName}",
-                string.Join('\n', lines[start..end]).Trim(), null, start + 1, end, breakdown)));
+                snippet, null, start + 1, end, breakdown)));
         }
 
         return results;

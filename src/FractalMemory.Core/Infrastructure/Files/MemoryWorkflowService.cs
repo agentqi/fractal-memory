@@ -27,6 +27,8 @@ public sealed class MemoryWorkflowService(
     private async Task<MemoryDocument> ReadDocumentAsync(string storage, MemoryNode node, string file, string? section, CancellationToken ct)
     {
         file = ResolveFile(node, file);
+        if (node.Originals.TryGetValue(file, out var captured))
+            return Document(node.RelativePath, file, captured, section);
         var fullPath = RepositoryPathGuard.ResolveContainedPath(storage, $"{node.RelativePath}/{file}");
         if (!files.FileExists(fullPath)) throw new InvalidOperationException($"Memory document '{node.RelativePath}/{file}' was not found.");
         var raw = await files.ReadAllTextAsync(fullPath, ct);
@@ -142,7 +144,7 @@ public sealed class MemoryWorkflowService(
     {
         if (!config.Indexing.Enabled || !config.Indexing.RefreshOnWrite) return [];
         try { await indexes.RefreshAsync(root, ct); return []; }
-        catch (Exception exception) when (exception is IOException or InvalidOperationException or OperationCanceledException)
+        catch (Exception exception) when (exception is IOException or InvalidOperationException or OperationCanceledException or UnauthorizedAccessException)
         { return [$"Content was saved, but index refresh did not complete: {exception.Message} Run 'fm doctor --repair'."]; }
     }
 
@@ -190,17 +192,28 @@ public sealed class MemoryWorkflowService(
     {
         if (maxCharacters < 256 || maxCharacters > 1000000) throw new ArgumentOutOfRangeException(nameof(maxCharacters), "Character budget must be between 256 and 1000000.");
         var parts = new List<(string Label, MemoryDocument Document)>();
-        var state = await ReadDocumentAsync(storage, node, "state", null, ct);
+        var hasState = node.Originals.TryGetValue(node.StateFileName, out var stateText);
+        var state = Document(node.RelativePath, node.StateFileName, stateText ?? "", null);
         var semanticState = state.File.EndsWith(".md", StringComparison.OrdinalIgnoreCase) ? state.Content : HtmlTextExtractor.ToText(state.Content);
-        foreach (var section in MemoryMarkdown.Sections(semanticState, hasFrontMatter: state.File.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+        foreach (var section in MemoryMarkdown.WorkingSections(semanticState, hasFrontMatter: state.File.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
             .Where(s => ContextPriority(s.Title) < 4))
         {
             var content = MemoryMarkdown.Knowledge(section.Content).Trim();
             if (content.Length > 0) parts.Add((section.Title, state with { Content = content, Section = section.Title, StartLine = state.StartLine is null ? null : section.StartLine, EndLine = state.EndLine is null ? null : section.EndLine }));
         }
-        var decisionDocument = await ReadDocumentAsync(storage, node, "decisions", null, ct);
-        var managed = DecisionLog.Read(decisionDocument.Content);
-        if (managed.Count > 0)
+        var decisionDocument = Document(node.RelativePath, node.DecisionsFileName,
+            node.Originals.GetValueOrDefault(node.DecisionsFileName) ?? "", null);
+        if (!DecisionLog.TryRead(decisionDocument.Content, out var managed, hasFrontMatter: true))
+        {
+            // Keep damaged notes inspectable, but never present history as a current instruction.
+            var history = node.DecisionsContent;
+            var excerpt = history.Contains("superseded", StringComparison.OrdinalIgnoreCase)
+                ? "Decision history withheld. Inspect and repair the linked source."
+                : MemoryMarkdown.Knowledge(history).Trim();
+            parts.Add(("Unverified decision history (metadata damaged, do not rely on these entries)",
+                decisionDocument with { Content = excerpt }));
+        }
+        else if (managed.Count > 0)
         {
             var active = managed.Where(d => d.Status == "active").ToDictionary(d => $"Decision {d.Id}", StringComparer.Ordinal);
             foreach (var section in MemoryMarkdown.HeadingSections(decisionDocument.Content).Where(s => active.ContainsKey(s.Title)))
@@ -221,7 +234,7 @@ public sealed class MemoryWorkflowService(
             var index = await ReadDocumentAsync(storage, node, "index", null, ct);
             parts.Add(("Current Objective", index with { Content = summary }));
         }
-        if (parts.Count == 0)
+        if (parts.Count == 0 && hasState)
         {
             var cleanState = MemoryMarkdown.Knowledge(node.StateContent).Trim();
             parts.Add(("State (review before relying on it)", state with { Content = cleanState }));
@@ -358,6 +371,7 @@ public sealed class MemoryWorkflowService(
         ArgumentException.ThrowIfNullOrWhiteSpace(content);
         var artifact = ImportedSourceRules.ArtifactPath(sourceName);
         var config = await repositories.LoadConfigAsync(root, ct);
+        NodeService.EnsureDiscoverable(storage, RepositoryPathGuard.ResolveContainedPath(storage, path), config);
         var importLock = RepositoryPathGuard.ResolveContainedPath(storage, "indexes/locks/import.lock");
         if (apply) files.CreateDirectory(Path.GetDirectoryName(importLock)!);
         await using var lease = apply ? await AcquireLockAsync(storage, importLock, ct) : null;

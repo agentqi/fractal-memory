@@ -21,13 +21,17 @@ public sealed class CreateNodeUseCase(
         NodeFileFormat format,
         CancellationToken cancellationToken)
     {
-        var node = await nodeService.CreateNodeAsync(workingDirectory, nodePath, cancellationToken, format);
         var repositoryRoot = repositoryService.FindRepositoryRoot(workingDirectory)
             ?? throw new InvalidOperationException("No FractalMemory repository found.");
         var config = await repositoryService.LoadConfigAsync(repositoryRoot, cancellationToken);
+        var node = await nodeService.CreateNodeAsync(repositoryRoot, nodePath, cancellationToken, format);
         if (config.Indexing.Enabled && config.Indexing.RefreshOnWrite)
         {
-            await indexService.RefreshAsync(repositoryRoot, cancellationToken);
+            try { await indexService.RefreshAsync(repositoryRoot, cancellationToken); }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException or UnauthorizedAccessException)
+            {
+                node.Warnings = [$"Node saved, but index refresh failed: {ex.Message} Run 'fm doctor --repair'."];
+            }
         }
 
         return node;

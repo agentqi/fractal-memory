@@ -21,6 +21,11 @@ public static partial class MemoryMarkdown
     public static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
     public static IReadOnlyList<Heading> Headings(string text, bool hasFrontMatter = true)
     {
+        return ScanHeadings(text, hasFrontMatter, out _);
+    }
+
+    private static IReadOnlyList<Heading> ScanHeadings(string text, bool hasFrontMatter, out bool closed)
+    {
         var lines = Normalize(text).Split('\n');
         var headings = new List<Heading>();
         char fence = '\0';
@@ -61,7 +66,26 @@ public static partial class MemoryMarkdown
             var match = HeadingRegex().Match(line);
             if (match.Success) headings.Add(new(Regex.Replace(match.Groups[2].Value, @"[ \t]+#+[ \t]*$", "").Trim(), match.Groups[1].Length, i + 1));
         }
+        closed = !comment && fence == '\0';
         return headings;
+    }
+
+    // A subheading belongs to its enclosing working field until the next peer.
+    public static IReadOnlyList<Section> WorkingSections(string text, bool hasFrontMatter)
+    {
+        var headings = Headings(text, hasFrontMatter);
+        var lines = Normalize(text).Split('\n');
+        var sections = new List<Section>();
+        for (var i = 0; i < headings.Count; i++)
+        {
+            var h = headings[i];
+            if (!StructuredMemoryService.IsWorkingField(h.Title)) continue;
+            while (i + 1 < headings.Count && headings[i + 1].Level > h.Level &&
+                !StructuredMemoryService.IsWorkingField(headings[i + 1].Title)) i++;
+            var end = i + 1 < headings.Count ? headings[i + 1].Line - 1 : lines.Length;
+            sections.Add(new(h.Title, h.Line + 1, end, string.Join('\n', lines[h.Line..end])));
+        }
+        return sections;
     }
 
     public static IReadOnlyList<Section> Sections(string text, bool hasFrontMatter = true)
@@ -111,7 +135,10 @@ public static partial class MemoryMarkdown
         var lines = Normalize(text).Split('\n');
         var replacement = Normalize(content).Trim();
         var level = Headings(text).Single(h => h.Line == section.StartLine - 1).Level;
-        if (Headings(replacement, hasFrontMatter: false).Any(h => h.Level <= level))
+        var inserted = ScanHeadings(replacement, false, out var closed);
+        if (!closed)
+            throw new ArgumentException("Close all Markdown fences and HTML comments before updating a section.");
+        if (inserted.Any(h => h.Level <= level))
             throw new ArgumentException("Section content cannot introduce a heading at or above the selected section's level.");
         return string.Join('\n', lines[..(section.StartLine - 1)]) + "\n\n" + replacement + "\n\n" + string.Join('\n', lines[section.EndLine..]);
     }

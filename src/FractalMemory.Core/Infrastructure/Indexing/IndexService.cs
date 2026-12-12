@@ -30,9 +30,9 @@ public sealed class IndexService(
 
         var config = await repositoryService.LoadConfigAsync(repositoryRoot, cancellationToken);
         var storageRoot = repositoryService.GetStorageRoot(repositoryRoot);
-        var fingerprint = NodeService.ComputeNodeFingerprintForCache(fileSystemService, storageRoot, config.Handoffs.Directory);
+        var fingerprint = await NodeService.ComputeFingerprintAsync(fileSystemService, storageRoot, config.Handoffs.Directory, cancellationToken);
         var nodes = await nodeService.GetAllNodesAsync(repositoryRoot, cancellationToken, bypassCache: true);
-        if (fingerprint != NodeService.ComputeNodeFingerprintForCache(fileSystemService, storageRoot, config.Handoffs.Directory))
+        if (fingerprint != await NodeService.ComputeFingerprintAsync(fileSystemService, storageRoot, config.Handoffs.Directory, cancellationToken))
         {
             throw new InvalidOperationException("Memory files changed during index refresh. Retry the refresh.");
         }
