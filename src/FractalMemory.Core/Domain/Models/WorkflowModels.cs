@@ -12,7 +12,19 @@ public sealed record ContextPack(string NodePath, string Text, int MaxCharacters
     IReadOnlyList<string> OmittedSections, IReadOnlyList<MemoryDocument> Sources, IReadOnlyList<string> Warnings);
 public sealed record HandoffEntry(string File, DateTimeOffset? CreatedAt, bool ComparisonAvailable);
 public sealed record ResumePacket(ContextPack Context, HandoffEntry? LatestHandoff, IReadOnlyList<string> ChangedFiles,
-    bool ComparisonAvailable, IReadOnlyList<AttentionItem> Attention);
+    bool ComparisonAvailable, IReadOnlyList<AttentionItem> Attention)
+{
+    public WorkspaceInfo? Workspace { get; init; }
+    public bool SectionComparisonAvailable { get; init; }
+    public IReadOnlyList<string> Changes { get; init; } = [];
+}
+
+public sealed record WorkspaceInfo(string Repository, string NodePath, string? Branch, string? Commit);
 public sealed record DoctorReport(ValidationReport Validation, bool IndexesRebuilt, IReadOnlyList<string> Advice);
 public sealed record ImportResult(string NodePath, string SourceName, string SourceHash, bool CanApply, bool Applied,
     IReadOnlyList<string> Conflicts, IReadOnlyList<string> DuplicateNodes, IReadOnlyList<string> Warnings);
+
+public sealed record StatePatch(string? Objective = null, string? Constraints = null, string? NextAction = null);
+public sealed record SectionChange(string Heading, string Before, string After);
+public sealed record StateEdit(string SourcePath, string Hash, bool Applied, bool UndoAvailable,
+    IReadOnlyList<SectionChange> Changes, IReadOnlyList<string> Warnings);

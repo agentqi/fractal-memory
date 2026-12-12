@@ -5,6 +5,8 @@ namespace FractalMemory.Core.Application.Services;
 
 public interface IMemoryWorkflowService
 {
+    Task<StateEdit> CaptureAsync(string wd, string path, StatePatch patch, string expectedHash, bool apply, bool keepPrevious, CancellationToken ct);
+    Task<StateEdit> UndoAsync(string wd, string path, string expectedHash, bool apply, CancellationToken ct);
     Task<MemoryDocument> ReadAsync(string wd, string path, string file, string? section, CancellationToken ct);
     Task<MemoryWriteResult> SetSectionAsync(string wd, string path, string file, string section, string content, string expectedHash, CancellationToken ct);
     Task<MemoryWriteResult> AppendAsync(string wd, string path, string file, string content, string expectedHash, string? supersedes, CancellationToken ct);

@@ -41,12 +41,13 @@ public sealed class MemoryTools(
         [Description("Optional maximum number of results. Uses config.yaml diagnostic_top_k when omitted.")] int? limit = null,
         [Description("Optional repository-relative scope prefix such as \"projects/\" or \"research/topic\" that restricts results to matching nodes.")] string? scope = null,
         CancellationToken cancellationToken = default,
-        [Description("Rank artifact documents by corpus relevance.")] bool artifactsOnly = false)
+        [Description("Rank artifact documents by corpus relevance.")] bool artifactsOnly = false,
+        [Description("Omit archived nodes, timeline and obsolete decisions. Excludes attachments unless artifactsOnly is set.")] bool currentOnly = false,
+        [Description("Maximum results from one node, 1–20.")] int perNode = 1)
     {
         var workingDirectory = repositoryContext.GetServiceWorkingDirectory();
-        var results = await Expected(() => artifactsOnly
-            ? searchService.SearchArtifactsAsync(workingDirectory, query, cancellationToken, limit, scope)
-            : searchService.SearchAsync(workingDirectory, query, cancellationToken, limit, scope));
+        var results = await Expected(() => searchService.SearchWithOptionsAsync(workingDirectory, query, cancellationToken,
+            limit, scope, artifactsOnly, currentOnly, perNode));
         return new SearchResultsResponse(results);
     }
 

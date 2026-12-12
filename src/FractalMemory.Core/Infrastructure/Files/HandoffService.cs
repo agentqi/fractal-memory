@@ -104,12 +104,8 @@ public sealed class HandoffService(
             .AppendLine(string.Join(Environment.NewLine, readFirst.Select(path => $"- `{path}`")))
             .ToString();
 
-        content = MemoryMarkdown.SetMetadata(content, new Dictionary<string, object?>
-        {
-            ["node_path"] = node.RelativePath,
-            ["created_at"] = clock.UtcNow.ToString("O"),
-            ["source_hashes"] = node.SourceHashes,
-        });
+        var workspace = await HandoffSnapshot.WorkspaceAsync(repositoryRoot, node.RelativePath, cancellationToken);
+        content = MemoryMarkdown.SetMetadata(content, HandoffSnapshot.Metadata(node, clock.UtcNow, workspace));
         await fileSystemService.WriteAllTextAsync(fullPath, content, cancellationToken);
 
         return new HandoffPacket

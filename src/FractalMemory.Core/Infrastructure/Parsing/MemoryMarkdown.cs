@@ -32,6 +32,7 @@ public static partial class MemoryMarkdown
         var fenceLength = 0;
         var frontMatter = hasFrontMatter && FrontMatter.IsMatch(Normalize(text));
         var comment = false;
+        var nestedComment = false;
         for (var i = 0; i < lines.Length; i++)
         {
             var line = lines[i];
@@ -47,26 +48,33 @@ public static partial class MemoryMarkdown
                     matchFence.Groups[1].Length >= fenceLength && string.IsNullOrWhiteSpace(matchFence.Groups[2].Value)) fence = '\0';
                 continue;
             }
-            if (comment)
-            {
-                comment = !line.Contains("-->", StringComparison.Ordinal);
-                continue;
-            }
-            if (matchFence.Success)
+            if (!comment && matchFence.Success)
             {
                 fence = matchFence.Groups[1].Value[0];
                 fenceLength = matchFence.Groups[1].Length;
                 continue;
             }
-            if (line.Contains("<!--", StringComparison.Ordinal))
+            if (comment || line.Contains("<!--", StringComparison.Ordinal))
             {
-                comment = !line.Contains("-->", StringComparison.Ordinal);
+                // A line can close one comment and immediately open another.
+                var offset = 0;
+                while (offset < line.Length)
+                {
+                    var token = comment ? "-->" : "<!--";
+                    var index = line.IndexOf(token, offset, StringComparison.Ordinal);
+                    var end = index < 0 ? line.Length : index;
+                    if (comment && line.AsSpan(offset, end - offset).Contains("<!--", StringComparison.Ordinal))
+                        nestedComment = true;
+                    if (index < 0) break;
+                    offset = index + token.Length;
+                    comment = !comment;
+                }
                 continue;
             }
             var match = HeadingRegex().Match(line);
             if (match.Success) headings.Add(new(Regex.Replace(match.Groups[2].Value, @"[ \t]+#+[ \t]*$", "").Trim(), match.Groups[1].Length, i + 1));
         }
-        closed = !comment && fence == '\0';
+        closed = !nestedComment && !comment && fence == '\0';
         return headings;
     }
 
@@ -131,13 +139,16 @@ public static partial class MemoryMarkdown
 
     public static string ReplaceSection(string text, string title, string content)
     {
+        var headings = ScanHeadings(text, true, out var sourceClosed);
+        if (!sourceClosed)
+            throw new InvalidOperationException("Repair unclosed Markdown fences or malformed HTML comments in the source before editing sections.");
         var section = FindSection(text, title);
         var lines = Normalize(text).Split('\n');
         var replacement = Normalize(content).Trim();
-        var level = Headings(text).Single(h => h.Line == section.StartLine - 1).Level;
+        var level = headings.Single(h => h.Line == section.StartLine - 1).Level;
         var inserted = ScanHeadings(replacement, false, out var closed);
         if (!closed)
-            throw new ArgumentException("Close all Markdown fences and HTML comments before updating a section.");
+            throw new ArgumentException("Close all Markdown fences and HTML comments without nesting comments before updating a section.");
         if (inserted.Any(h => h.Level <= level))
             throw new ArgumentException("Section content cannot introduce a heading at or above the selected section's level.");
         return string.Join('\n', lines[..(section.StartLine - 1)]) + "\n\n" + replacement + "\n\n" + string.Join('\n', lines[section.EndLine..]);

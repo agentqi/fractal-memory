@@ -18,6 +18,7 @@ public sealed class SafetyTests
     [InlineData("~~~code")]
     [InlineData("Example\n```python\nprint(1)")]
     [InlineData("<!-- unfinished")]
+    [InlineData("<!-- done --> <!-- unfinished")]
     public async Task InvalidPasteCannotConsumeLaterSections(string text)
     {
         using var repo = await RegressionRepository.CreateAsync();

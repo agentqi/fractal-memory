@@ -34,6 +34,18 @@ public sealed class MemoryWorkflowTools(IMemoryWorkflowService workflow, CreateN
     public Task<MemoryWriteResult> Update(string path, string section, string content, string expectedHash, string file = "state", CancellationToken cancellationToken = default) =>
         Expected(() => workflow.SetSectionAsync(WorkingDirectory, path, file, section, content, expectedHash, cancellationToken));
 
+    [McpServerTool(Name = "memory_capture", ReadOnly = false, Idempotent = false, UseStructuredContent = true)]
+    [Description("Preview state section changes using the current state hash. apply saves all fields together. keepPrevious retains one private local copy for undo.")]
+    public Task<StateEdit> Capture(string path, string expectedHash, string? objective = null, string? constraints = null,
+        string? nextAction = null, bool apply = false, bool keepPrevious = false, CancellationToken cancellationToken = default) =>
+        Expected(() => workflow.CaptureAsync(WorkingDirectory, path, new(objective, constraints, nextAction),
+            expectedHash, apply, keepPrevious, cancellationToken));
+
+    [McpServerTool(Name = "memory_undo", ReadOnly = false, Idempotent = false, UseStructuredContent = true)]
+    [Description("Preview the saved state revision from a capture. apply restores only if the document still matches that capture.")]
+    public Task<StateEdit> Undo(string path, string expectedHash, bool apply = false, CancellationToken cancellationToken = default) =>
+        Expected(() => workflow.UndoAsync(WorkingDirectory, path, expectedHash, apply, cancellationToken));
+
     [McpServerTool(Name = "memory_append", ReadOnly = false, Idempotent = false, UseStructuredContent = true)]
     [Description("Append a timeline entry or managed decision. file is timeline or decisions. Supply the latest document hash. A decision may supersede an active decision ID.")]
     public Task<MemoryWriteResult> Append(string path, string file, string content, string expectedHash, string? supersedes = null, CancellationToken cancellationToken = default) =>

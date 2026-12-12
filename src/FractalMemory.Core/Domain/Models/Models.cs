@@ -81,6 +81,8 @@ public sealed class SearchResult
     public required string Title { get; init; }
     public required string MatchedFile { get; init; }
     public required string SourcePath { get; init; }
+    public string? ResourceUri => MatchedFile == "path" ? null :
+        $"memory://document/{Uri.EscapeDataString(RelativePath)}/{Uri.EscapeDataString(MatchedFile)}";
     public required string Snippet { get; init; }
     public string? SectionHeading { get; init; }
     public int? StartLine { get; init; }

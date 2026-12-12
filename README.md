@@ -115,11 +115,13 @@ The scripts require Python 3.11+ in addition to the .NET SDK. See the [quickstar
 - `fm index refresh`
 - `fm validate`
 
-Use `--artifacts` to search Markdown and HTML attachments across the selected scope. FractalMem ranks full artifacts using corpus term frequency and passage relevance and returns the best match per node.
+Use `--artifacts` to search Markdown, HTML and plain-text attachments across the selected scope. FractalMem ranks full artifacts using corpus term frequency and passage relevance and returns the best match per node by default. Use `--per-node 3` for more evidence or `--current-only` for current state and active decisions.
 
 ## Capture, Maintain and Resume Memory
 
 Use `fm read` and hash-checked `fm update` / `fm append` to record working state and decisions safely. `fm attention` surfaces stale or incomplete memory, `fm context` builds bounded source-linked context, and `fm resume` reports changes since the node's latest handoff. `fm doctor --repair` rebuilds indexes; `fm import` previews existing notes before saving them. All commands support `--json`.
+
+Preview and apply several state fields with `fm capture`. Opt into one recoverable revision with `--keep-previous` and preview its restoration with `fm undo`. Resume includes workspace, field and decision changes when the handoff supports them.
 
 See [Memory workflows](docs/memory-workflows.md) for CLI examples, MCP equivalents, source access, decision supersession, review dates, import behavior and the precise context-budget contract.
 
@@ -132,6 +134,8 @@ fractalmem-mcp
 ```
 
 The MCP server resolves the repository from its current working directory, or from `FRACTALMEM_REPOSITORY_ROOT` when an agent client launches it from another directory.
+
+An explicit repository root must point directly at the repository or its `.fractal-memory` directory. A missing configured root fails without searching parent folders.
 
 Installable plugin sources live under:
 
@@ -249,7 +253,7 @@ The capture, freshness, context, resume, repair and import tools are documented 
 Tools:
 
 - `memory_open(path, depth?, view?)`
-- `memory_search(query, limit?, scope?, artifactsOnly?)`
+- `memory_search(query, limit?, scope?, artifactsOnly?, currentOnly?, perNode?)`
 - `memory_recent(days?, limit?, scope?)`
 - `memory_export(path, mode?)`
 - `memory_handoff_create(path)`

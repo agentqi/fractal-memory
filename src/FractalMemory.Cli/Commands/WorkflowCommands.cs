@@ -33,6 +33,32 @@ internal static class WorkflowCommands
         update.SetAction((p, ct) => Run(p, json, formatter, () => service.SetSectionAsync(Environment.CurrentDirectory, p.GetRequiredValue(path), p.GetRequiredValue(file), p.GetRequiredValue(heading), p.GetRequiredValue(content), p.GetRequiredValue(hash), ct)));
         root.Subcommands.Add(update);
 
+        var capture = new Command("capture", "Preview a batch of state changes. Use --apply to save them together.");
+        var capturePath = new Argument<string>("path");
+        var captureHash = new Option<string>("--expected-hash") { Required = true };
+        var objective = new Option<string?>("--objective");
+        var constraints = new Option<string?>("--constraints");
+        var next = new Option<string?>("--next");
+        var save = new Option<bool>("--apply");
+        var keep = new Option<bool>("--keep-previous") { Description = "Store one prior state in .fractal-memory/.undo for hash-checked undo." };
+        capture.Arguments.Add(capturePath);
+        foreach (var option in new Option[] { captureHash, objective, constraints, next, save, keep }) capture.Options.Add(option);
+        capture.SetAction((p, ct) => Run(p, json, formatter, () => service.CaptureAsync(Environment.CurrentDirectory,
+            p.GetRequiredValue(capturePath), new(p.GetValue(objective), p.GetValue(constraints), p.GetValue(next)),
+            p.GetRequiredValue(captureHash), p.GetValue(save), p.GetValue(keep), ct)));
+        root.Subcommands.Add(capture);
+
+        var undo = new Command("undo", "Preview reverting the last saved capture. Use --apply to restore it.");
+        var undoPath = new Argument<string>("path");
+        var undoHash = new Option<string>("--expected-hash") { Required = true };
+        var restore = new Option<bool>("--apply");
+        undo.Arguments.Add(undoPath);
+        undo.Options.Add(undoHash);
+        undo.Options.Add(restore);
+        undo.SetAction((p, ct) => Run(p, json, formatter, () => service.UndoAsync(Environment.CurrentDirectory,
+            p.GetRequiredValue(undoPath), p.GetRequiredValue(undoHash), p.GetValue(restore), ct)));
+        root.Subcommands.Add(undo);
+
         var append = new Command("append", "Append a dated timeline entry or an active decision.");
         var appendPath = new Argument<string>("path"); var appendFile = new Argument<string>("file"); var appendContent = new Argument<string>("content");
         var appendHash = new Option<string>("--expected-hash") { Required = true }; var supersedes = new Option<string?>("--supersedes");

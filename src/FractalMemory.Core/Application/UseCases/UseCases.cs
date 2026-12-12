@@ -59,6 +59,10 @@ public sealed class SearchUseCase(ISearchService searchService)
         string? scope = null) =>
         searchService.SearchAsync(workingDirectory, query, cancellationToken, limit, scope);
 
+    public Task<IReadOnlyList<SearchResult>> SearchWithOptionsAsync(string workingDirectory, string query, CancellationToken ct,
+        int? limit, string? scope, bool artifactsOnly, bool currentOnly, int perNode) =>
+        searchService.SearchWithOptionsAsync(workingDirectory, query, ct, limit, scope, artifactsOnly, currentOnly, perNode);
+
     public Task<IReadOnlyList<SearchResult>> SearchArtifactsAsync(
         string workingDirectory,
         string query,

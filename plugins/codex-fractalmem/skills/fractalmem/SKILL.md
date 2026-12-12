@@ -36,6 +36,10 @@ The MCP server expects `fractalmem-mcp` on PATH and resolves the repository from
 
 ## Capture and maintenance
 
+- Inspect the workspace and changed fields in `memory_resume` before editing. Check the active project and branch when they differ from the handoff.
+- For current evidence use `memory_search` with `currentOnly: true`. Use `perNode` to inspect more than one match.
+- Preview multiple state changes with `memory_capture` using the latest state hash. Apply confirmed fields together. Only enable `keepPrevious` when local plaintext retention is appropriate. `memory_undo` previews restoration by default.
+
 - Use `memory_resume` for the exact node's latest handoff, changed contract files and attention items.
 - Use `memory_context` with `maxCharacters` for bounded context; follow `memory_read` or native resource links for omitted detail.
 - Before editing, use `memory_read` and pass its full-document hash to `memory_update` or `memory_append`. If rejected as stale, read again and reconcile the edit.

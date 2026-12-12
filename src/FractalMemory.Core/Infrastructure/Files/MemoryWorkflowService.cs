@@ -7,7 +7,7 @@ using FractalMemory.Core.Infrastructure.Parsing;
 
 namespace FractalMemory.Core.Infrastructure.Files;
 
-public sealed class MemoryWorkflowService(
+public sealed partial class MemoryWorkflowService(
     IRepositoryService repositories, INodeService nodes, IFileSystemService files,
     IIndexService indexes, IValidationService validation, IStructuredMemoryService structured, IClock clock) : IMemoryWorkflowService
 {
@@ -97,7 +97,7 @@ public sealed class MemoryWorkflowService(
         }, null, ct);
     }
 
-    private async Task<MemoryWriteResult> MutateAsync(string wd, string path, string file, string expectedHash, Func<string, string> update, string? decisionId, CancellationToken ct)
+    private async Task<MemoryWriteResult> MutateAsync(string wd, string path, string file, string expectedHash, Func<string, string> update, string? decisionId, CancellationToken ct, bool savePrevious = false, bool restore = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(expectedHash);
         var (root, storage) = Repository(wd);
@@ -124,8 +124,15 @@ public sealed class MemoryWorkflowService(
                 if (priorIds.Any(id => !updatedIds.Contains(id)))
                     throw new InvalidOperationException("Updates must preserve managed decision IDs and metadata. Use append with supersedes to replace a decision.");
             }
-            if (config.Metadata.FrontMatter || MemoryMarkdown.Metadata(raw).Count > 0)
+            if (!restore && (config.Metadata.FrontMatter || MemoryMarkdown.Metadata(raw).Count > 0))
                 updated = MemoryMarkdown.SetMetadata(updated, new Dictionary<string, object?> { ["last_updated"] = clock.UtcNow.ToString("O") });
+            if (savePrevious)
+            {
+                var ignore = RepositoryPathGuard.ResolveContainedPath(storage, ".undo/.gitignore");
+                if (!files.FileExists(ignore)) await files.WriteAllTextAsync(ignore, "*\n", ct);
+                var revision = new SavedState(raw, MemoryMarkdown.Hash(raw), MemoryMarkdown.Hash(updated));
+                await files.WriteAllTextAsync(UndoPath(storage, node.RelativePath), System.Text.Json.JsonSerializer.Serialize(revision), ct);
+            }
             await files.WriteAllTextAsync(target, updated, ct);
         }
         var warnings = await RefreshAfterWriteAsync(root, config, ct, node.RelativePath);
@@ -327,10 +334,14 @@ public sealed class MemoryWorkflowService(
         var context = await BuildContextAsync(storage, node, maxCharacters, null, ct);
         var latest = (await LoadHandoffsAsync(storage, config, node.RelativePath, ct)).FirstOrDefault();
         var changes = new List<string>();
+        var details = new List<string>();
+        var workspace = await HandoffSnapshot.WorkspaceAsync(root, node.RelativePath, ct);
+        var compared = false;
         var available = false;
         if (latest.Entry is not null)
         {
             var metadata = MemoryMarkdown.Metadata(latest.Content);
+            compared = HandoffSnapshot.Compare(node, metadata, workspace, details);
             if (metadata.TryGetValue("source_hashes", out var value) && value is Dictionary<object, object> hashes)
             {
                 available = true;
@@ -339,7 +350,10 @@ public sealed class MemoryWorkflowService(
             }
         }
         var attention = AttentionFor(node, 30).Warnings;
-        return new(context, latest.Entry, changes, available, attention.Count == 0 ? [] : [new(node.RelativePath, attention)]);
+        return new(context, latest.Entry, changes, available, attention.Count == 0 ? [] : [new(node.RelativePath, attention)])
+        {
+            Workspace = workspace, SectionComparisonAvailable = compared, Changes = details,
+        };
     }
 
     public async Task<DoctorReport> DoctorAsync(string wd, bool repair, CancellationToken ct)

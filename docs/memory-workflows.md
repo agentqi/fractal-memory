@@ -18,6 +18,24 @@ Read the document first and use its `hash` as `--expected-hash`. Section reads r
 
 MCP equivalents: `memory_node_create`, `memory_read`, `memory_update`, `memory_append`.
 
+## Preview, capture and undo
+
+Read the state hash and preview several changes together. Each supplied value replaces the corresponding level-two field. Omitted fields are preserved. A custom layout with missing or ambiguous fields requires individual edits with `update`.
+
+```bash
+fm read projects/example --file state --json
+fm capture projects/example --objective "Ship v2" --constraints "Wait for approval" --next "Run checks" --expected-hash <state-hash>
+fm capture projects/example --objective "Ship v2" --constraints "Wait for approval" --next "Run checks" --expected-hash <state-hash> --apply --keep-previous
+fm undo projects/example --expected-hash <hash-after-capture>
+fm undo projects/example --expected-hash <hash-after-capture> --apply
+```
+
+Preview shows the before and after text. Applying a capture performs a single locked state replacement. An invalid field or stale hash cancels the whole edit. Undo restores the previous state text and metadata only while the current hash still matches the saved capture. The retained copy stays on disk after undo until replaced or removed. It does not track manual edits, regular updates, decisions or timelines.
+
+**Privacy.** `--keep-previous` opts into one plaintext revision per node under `.fractal-memory/.undo/`. The first save creates a local ignore rule there if absent. Exclude that directory and derived `indexes/` from version control and sharing. Leave the flag off for sensitive content. On Unix the application creates private files and preserves file modes on replacement.
+
+MCP provides `memory_capture(path, expectedHash, objective?, constraints?, nextAction?, apply?, keepPrevious?)` and `memory_undo(path, expectedHash, apply?)`. All flags default to false.
+
 ## Decisions that can be superseded
 
 ```bash
@@ -75,6 +93,19 @@ New handoffs persist the exact node path, creation time and hashes of the four c
 
 MCP equivalents: `memory_handoff_create`, `memory_handoff_list`, `memory_handoff_read`, `memory_resume`.
 
+New handoffs include hashes of populated state fields and active decision IDs. `resume` identifies added, changed or removed fields and links superseded decision IDs to replacements. It retains the full-file comparison for older handoffs and reports whether section comparison is available. Use the current context and linked sources to inspect the new content.
+
+The resume workspace shows the repository directory name and node path. Set `FRACTALMEM_GIT_HINTS=1` in the CLI or MCP host environment to include local Git branch and commit hints. The client runs read-only Git commands when enabled. Missing Git or a non-Git folder leaves those fields empty. Handoffs store these hints, so enable them only if branch names and revision IDs can be shared. Workspace and branch changes are advisory.
+
+## Find current evidence
+
+```bash
+fm search "deployment" --current-only --per-node 3 --limit 8
+fm search "deployment" --artifacts --per-node 2 --json
+```
+
+The default remains historical discovery with one result per node. `--current-only` restricts matches to non-archived nodes, current state, index, metadata and active managed decisions. Timeline entries, unmanaged decision notes and attachments are excluded. With `--artifacts`, the current filter only excludes archived nodes. Attachments can contain historical material. `--per-node` accepts 1–20 and the overall limit still applies. Artifact mode returns one best passage per matching document. Search results for documents include a `resourceUri` for MCP source reads. MCP uses `currentOnly` and `perNode` on `memory_search`.
+
 ## Diagnose and repair
 
 ```bash
@@ -82,7 +113,7 @@ fm doctor
 fm doctor --repair --json
 ```
 
-Doctor explains configuration and source validation errors. Repair rebuilds derived indexes after source validation passes; it does not rewrite or delete source documents. Malformed configuration, invalid integer/boolean values, and incorrectly shaped sections are reported instead of silently adopting defaults. Index cache format 3 rebuilds older caches to include review metadata and updated parsing.
+Doctor explains configuration and source validation errors. Repair rebuilds derived indexes after source validation passes; it does not rewrite or delete source documents. Malformed configuration, invalid integer/boolean values, and incorrectly shaped sections are reported instead of silently adopting defaults. Cache format 4 omits unused duplicate sections and evidence. Older caches are ignored and rebuilt by refresh. Edits refresh just the affected cache entry when possible. Discovery checks actual document hashes, including restored files with unchanged modification times.
 
 MCP equivalent: `memory_doctor` (`repair` defaults to false).
 

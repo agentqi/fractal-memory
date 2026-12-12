@@ -28,6 +28,14 @@ with tempfile.TemporaryDirectory(prefix="fractalmem-workflows-") as directory:
         writer.communicate(timeout=30)
     assert sorted(writer.returncode for writer in writers) == [0, 2], "Concurrent updates must reject one stale writer"
 
+    fm("node", "create", "projects/capture")
+    prior = fm("read", "projects/capture")
+    batch = ["capture", "projects/capture", "--objective", "Confirm scope", "--next", "Check budget",
+             "--expected-hash", prior["hash"]]
+    assert not fm(*batch)["applied"]
+    edited = fm(*batch, "--apply", "--keep-previous")
+    assert edited["applied"] and edited["undoAvailable"]
+    assert fm("undo", "projects/capture", "--expected-hash", edited["hash"], "--apply")["hash"] == prior["hash"]
     env = {**os.environ, "FRACTALMEM_REPOSITORY_ROOT": directory}
     with tempfile.TemporaryFile(mode="w+") as errors:
         process = subprocess.Popen([server], cwd=directory, env=env, stdin=subprocess.PIPE,
@@ -88,6 +96,21 @@ with tempfile.TemporaryDirectory(prefix="fractalmem-workflows-") as directory:
             data(call("memory_handoff_create", path="projects/workflow"))
             resumed = data(call("memory_resume", path="projects/workflow"))
             assert resumed["comparisonAvailable"] and resumed["changedFiles"] == []
+            assert resumed["workspace"]["nodePath"] == "projects/workflow" and resumed["sectionComparisonAvailable"]
+            capture = dict(path="projects/workflow", expectedHash=updated["document"]["hash"],
+                           objective="Prepare aquamarine report", nextAction="Check the results")
+            assert not data(call("memory_capture", **capture))["applied"]
+            changed = data(call("memory_capture", **capture, apply=True, keepPrevious=True))
+            assert changed["undoAvailable"] and len(changed["changes"]) == 2
+            detail = data(call("memory_resume", path="projects/workflow"))
+            assert "Changed current objective" in detail["changes"]
+            hits = data(call("memory_search", query="aquamarine", currentOnly=True, perNode=2))
+            uri = hits["results"][0]["resourceUri"]
+            assert "projects%2Fworkflow" in uri
+            source = rpc("resources/read", {"uri": uri})
+            assert "Prepare aquamarine report" in source["contents"][0]["text"]
+            restored = data(call("memory_undo", path="projects/workflow", expectedHash=changed["hash"], apply=True))
+            assert restored["hash"] == capture["expectedHash"]
             data(call("memory_handoff_list", path="projects/workflow"))
             assert not call("memory_handoff_read", path="projects/workflow").get("isError")
             data(call("memory_node_create", path="projects/created-via-mcp"))

@@ -41,6 +41,13 @@ public interface ISearchService
     Task<IReadOnlyList<SearchResult>> SearchAsync(string workingDirectory, string query, CancellationToken cancellationToken, int? limit = null, string? scope = null);
     Task<IReadOnlyList<SearchResult>> SearchArtifactsAsync(string workingDirectory, string query, CancellationToken cancellationToken, int? limit = null, string? scope = null) =>
         throw new NotSupportedException("Artifact corpus search is not available on this search service.");
+    Task<IReadOnlyList<SearchResult>> SearchWithOptionsAsync(string workingDirectory, string query, CancellationToken cancellationToken,
+        int? limit, string? scope, bool artifactsOnly, bool currentOnly, int perNode)
+    {
+        if (currentOnly || perNode != 1) throw new NotSupportedException("These search options require the full search service.");
+        return artifactsOnly ? SearchArtifactsAsync(workingDirectory, query, cancellationToken, limit, scope)
+            : SearchAsync(workingDirectory, query, cancellationToken, limit, scope);
+    }
     Task<IReadOnlyList<RecentItem>> GetRecentAsync(
         string workingDirectory,
         int limit,
