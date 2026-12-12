@@ -101,6 +101,10 @@ with tempfile.TemporaryDirectory(prefix="fractalmem-workflows-") as directory:
             assert data(call("memory_doctor", repair=True))["indexesRebuilt"]
             denied = call("memory_read", path="projects/workflow", file="artifacts/../../config.yaml")
             assert denied["isError"]
+            assert data(call("memory_validate"))["hasErrors"] is False
+            broken = Path(directory) / ".fractal-memory/projects/workflow/state.md"
+            broken.write_text("---\ntitle: [\n---\n", encoding="utf-8")
+            assert data(call("memory_validate"))["hasErrors"] is True
         except BaseException:
             errors.seek(0)
             print(errors.read(), file=sys.stderr)
