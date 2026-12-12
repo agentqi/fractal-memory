@@ -12,7 +12,8 @@ public sealed class HumanFormatter : IHumanFormatter
         MemoryWriteResult w => $"Saved {w.Document.SourcePath}\nHash: {w.Document.Hash}\n" + (w.DecisionId is { } id ? $"Decision: {id}\n" : "") + string.Join('\n', w.Warnings),
         StateEdit e => $"{(e.Applied ? "Saved" : "Preview")} {e.SourcePath}\nHash: {e.Hash}\n" +
             string.Join("\n", e.Changes.Select(c => $"## {c.Heading}\n- {c.Before.Replace("\n", "\n- ")}\n+ {c.After.Replace("\n", "\n+ ")}")) +
-            (e.Applied ? "" : "\nUse --apply to save.") + (e.Warnings.Count == 0 ? "" : "\n" + string.Join('\n', e.Warnings)),
+            (e.Applied ? "" : "\nUse --apply to save.") +
+            (e.SuggestedHandoffPath is null ? "" : $"\nIf you are switching sessions, create a handoff for {e.SuggestedHandoffPath}.") + (e.Warnings.Count == 0 ? "" : "\n" + string.Join('\n', e.Warnings)),
         ContextPack c => c.Text,
         ResumePacket r => $"Workspace: {r.Workspace?.Repository} / {r.Context.NodePath}" +
             (r.Workspace?.Commit is null ? "" : $" ({r.Workspace.Branch} {r.Workspace.Commit})") + "\n" +

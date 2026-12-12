@@ -30,7 +30,7 @@ fm undo projects/example --expected-hash <hash-after-capture>
 fm undo projects/example --expected-hash <hash-after-capture> --apply
 ```
 
-Preview shows the before and after text. Applying a capture performs a single locked state replacement. An invalid field or stale hash cancels the whole edit. Undo restores the previous state text and metadata only while the current hash still matches the saved capture. The retained copy stays on disk after undo until replaced or removed. It does not track manual edits, regular updates, decisions or timelines.
+Preview shows the before and after text. Applying a capture performs a single locked state replacement. An invalid field or stale hash cancels the whole edit. Only a saved capture returns `suggestedHandoffPath`. When switching sessions, use that path with `fm handoff create` or MCP tool `memory_handoff_create`. Undo restores the previous state text and metadata only while the current hash still matches the saved capture. The retained copy stays on disk after undo until replaced or removed. It does not track manual edits, regular updates, decisions or timelines.
 
 **Privacy.** `--keep-previous` opts into one plaintext revision per node under `.fractal-memory/.undo/`. The first save creates a local ignore rule there if absent. Exclude that directory and derived `indexes/` from version control and sharing. Leave the flag off for sensitive content. On Unix the application creates private files and preserves file modes on replacement.
 

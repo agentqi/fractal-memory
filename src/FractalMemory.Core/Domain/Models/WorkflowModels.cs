@@ -27,4 +27,7 @@ public sealed record ImportResult(string NodePath, string SourceName, string Sou
 public sealed record StatePatch(string? Objective = null, string? Constraints = null, string? NextAction = null);
 public sealed record SectionChange(string Heading, string Before, string After);
 public sealed record StateEdit(string SourcePath, string Hash, bool Applied, bool UndoAvailable,
-    IReadOnlyList<SectionChange> Changes, IReadOnlyList<string> Warnings);
+    IReadOnlyList<SectionChange> Changes, IReadOnlyList<string> Warnings)
+{
+    public string? SuggestedHandoffPath { get; init; }
+}

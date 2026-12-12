@@ -32,9 +32,11 @@ with tempfile.TemporaryDirectory(prefix="fractalmem-workflows-") as directory:
     prior = fm("read", "projects/capture")
     batch = ["capture", "projects/capture", "--objective", "Confirm scope", "--next", "Check budget",
              "--expected-hash", prior["hash"]]
-    assert not fm(*batch)["applied"]
+    preview = fm(*batch)
+    assert not preview["applied"] and not preview.get("suggestedHandoffPath")
     edited = fm(*batch, "--apply", "--keep-previous")
     assert edited["applied"] and edited["undoAvailable"]
+    assert edited["suggestedHandoffPath"] == "projects/capture"
     assert fm("undo", "projects/capture", "--expected-hash", edited["hash"], "--apply")["hash"] == prior["hash"]
     env = {**os.environ, "FRACTALMEM_REPOSITORY_ROOT": directory}
     with tempfile.TemporaryFile(mode="w+") as errors:
@@ -101,6 +103,7 @@ with tempfile.TemporaryDirectory(prefix="fractalmem-workflows-") as directory:
                            objective="Prepare aquamarine report", nextAction="Check the results")
             assert not data(call("memory_capture", **capture))["applied"]
             changed = data(call("memory_capture", **capture, apply=True, keepPrevious=True))
+            assert changed["suggestedHandoffPath"] == "projects/workflow"
             assert changed["undoAvailable"] and len(changed["changes"]) == 2
             detail = data(call("memory_resume", path="projects/workflow"))
             assert "Changed current objective" in detail["changes"]
@@ -110,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix="fractalmem-workflows-") as directory:
             source = rpc("resources/read", {"uri": uri})
             assert "Prepare aquamarine report" in source["contents"][0]["text"]
             restored = data(call("memory_undo", path="projects/workflow", expectedHash=changed["hash"], apply=True))
-            assert restored["hash"] == capture["expectedHash"]
+            assert restored["hash"] == capture["expectedHash"] and not restored.get("suggestedHandoffPath")
             data(call("memory_handoff_list", path="projects/workflow"))
             assert not call("memory_handoff_read", path="projects/workflow").get("isError")
             data(call("memory_node_create", path="projects/created-via-mcp"))

@@ -30,7 +30,10 @@ public sealed partial class MemoryWorkflowService
         if (!apply) return new(state.SourcePath, state.Hash, false, false, changes, []);
 
         var saved = await MutateAsync(wd, state.NodePath, "state", state.Hash, _ => proposed, null, ct, savePrevious: keepPrevious);
-        return new(state.SourcePath, saved.Document.Hash, true, keepPrevious, changes, saved.Warnings);
+        return new(state.SourcePath, saved.Document.Hash, true, keepPrevious, changes, saved.Warnings)
+        {
+            SuggestedHandoffPath = state.NodePath,
+        };
     }
 
     public async Task<StateEdit> UndoAsync(string wd, string path, string expectedHash, bool apply, CancellationToken ct)
