@@ -68,19 +68,21 @@ public static class CommandFactory
         var queryArgument = new Argument<string>("query");
         var searchLimitOption = new Option<int?>("--limit");
         var searchScopeOption = new Option<string?>("--scope");
+        var artifactSearchOption = new Option<bool>("--artifacts") { Description = "Rank artifact documents by corpus relevance." };
         search.Arguments.Add(queryArgument);
         search.Options.Add(searchLimitOption);
         search.Options.Add(searchScopeOption);
+        search.Options.Add(artifactSearchOption);
         search.SetAction((parseResult, cancellationToken) => ExecuteAsync(parseResult, async () =>
         {
             var useCase = provider.GetRequiredService<SearchUseCase>();
             var query = parseResult.GetRequiredValue(queryArgument);
-            var results = await useCase.ExecuteAsync(
-                Environment.CurrentDirectory,
-                query,
-                cancellationToken,
-                parseResult.GetValue(searchLimitOption),
-                parseResult.GetValue(searchScopeOption));
+            var workingDirectory = Environment.CurrentDirectory;
+            var limit = parseResult.GetValue(searchLimitOption);
+            var scope = parseResult.GetValue(searchScopeOption);
+            var results = parseResult.GetValue(artifactSearchOption)
+                ? await useCase.SearchArtifactsAsync(workingDirectory, query, cancellationToken, limit, scope)
+                : await useCase.ExecuteAsync(workingDirectory, query, cancellationToken, limit, scope);
             Write(parseResult, results, formatter.FormatSearch(results, query));
         }));
 

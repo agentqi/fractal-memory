@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using FractalMemory.Core.Application.Services;
 using FractalMemory.Core.Domain.Models;
 using FractalMemory.Core.Domain.Rules;
@@ -16,7 +17,16 @@ public sealed class SearchService(
     private static readonly IDeserializer PathIndexDeserializer = new DeserializerBuilder().Build();
     private static readonly string[] NodeContractFileNames = ["index", "state", "timeline", "decisions"];
 
-    public async Task<IReadOnlyList<SearchResult>> SearchAsync(string workingDirectory, string query, CancellationToken cancellationToken, int? limit = null, string? scope = null)
+    public Task<IReadOnlyList<SearchResult>> SearchAsync(
+        string workingDirectory, string query, CancellationToken cancellationToken, int? limit = null, string? scope = null) =>
+        SearchCoreAsync(workingDirectory, query, cancellationToken, limit, scope, artifactsOnly: false);
+
+    public Task<IReadOnlyList<SearchResult>> SearchArtifactsAsync(
+        string workingDirectory, string query, CancellationToken cancellationToken, int? limit = null, string? scope = null) =>
+        SearchCoreAsync(workingDirectory, query, cancellationToken, limit, scope, artifactsOnly: true);
+
+    private async Task<IReadOnlyList<SearchResult>> SearchCoreAsync(
+        string workingDirectory, string query, CancellationToken cancellationToken, int? limit, string? scope, bool artifactsOnly)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         if (limit is <= 0)
@@ -29,6 +39,12 @@ public sealed class SearchService(
         var config = await repositoryService.LoadConfigAsync(repositoryRoot, cancellationToken);
         var normalizedScope = NormalizeScope(scope);
         var nodes = await nodeService.GetAllNodesAsync(repositoryRoot, cancellationToken, scope: normalizedScope);
+        var effectiveLimit = limit ?? config.Retrieval.DiagnosticTopK;
+        if (artifactsOnly)
+        {
+            return await SearchArtifactCorpusAsync(nodes, query, config.Retrieval.MaxSnippetLines, effectiveLimit, cancellationToken);
+        }
+
         var profile = RetrievalPipeline.BuildQueryProfile(query);
 
         var perNodeBests = new SearchResult?[nodes.Count];
@@ -47,7 +63,6 @@ public sealed class SearchService(
 
         var results = perNodeBests.Where(item => item is not null).Cast<SearchResult>().ToList();
 
-        var effectiveLimit = limit ?? config.Retrieval.DiagnosticTopK;
         return results
             .OrderByDescending(result => result.Score)
             .ThenByDescending(result => FileTypePriority(result.MatchedFile))
@@ -207,20 +222,10 @@ public sealed class SearchService(
                 profile, node, title, fileName, content, maxSnippetLines)));
         }
 
-        var artifactsDirectory = Path.Combine(node.FullPath, "artifacts");
-        foreach (var artifact in fileSystemService.EnumerateFiles(artifactsDirectory, "*", SearchOption.AllDirectories))
+        await foreach (var artifact in ReadArtifactsAsync(node, cancellationToken))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            RepositoryPathGuard.EnsureContainedPath(node.FullPath, artifact);
-            if (!IsSearchableArtifact(artifact))
-            {
-                continue;
-            }
-
-            var content = await ReadArtifactContentAsync(fileSystemService, artifact, cancellationToken);
-            var relativeArtifact = Path.GetRelativePath(artifactsDirectory, artifact).Replace(Path.DirectorySeparatorChar, '/');
             candidates.AddRange(ToResults(node, title, RetrievalPipeline.BuildSearchCandidates(
-                profile, node, title, $"artifacts/{relativeArtifact}", content, maxSnippetLines)));
+                profile, node, title, artifact.FileName, artifact.Content, maxSnippetLines)));
         }
 
         return candidates
@@ -228,6 +233,48 @@ public sealed class SearchService(
             .ThenByDescending(candidate => FileTypePriority(candidate.MatchedFile))
             .ThenBy(candidate => candidate.SourcePath, StringComparer.Ordinal)
             .FirstOrDefault();
+    }
+
+    private async Task<IReadOnlyList<SearchResult>> SearchArtifactCorpusAsync(
+        IReadOnlyList<MemoryNode> nodes, string query, int snippetLines, int limit, CancellationToken cancellationToken)
+    {
+        var perNode = new IReadOnlyList<SearchableArtifact>[nodes.Count];
+        await Parallel.ForEachAsync(Enumerable.Range(0, nodes.Count), cancellationToken, async (index, token) =>
+        {
+            var files = new List<SearchableArtifact>();
+            await foreach (var artifact in ReadArtifactsAsync(nodes[index], token))
+            {
+                files.Add(artifact);
+            }
+
+            perNode[index] = files;
+        });
+
+        var artifacts = perNode.SelectMany(files => files).ToArray();
+        return ArtifactCorpusRanker.Rank(artifacts, query, snippetLines, cancellationToken)
+            .OrderByDescending(hit => hit.Candidate.Score)
+            .ThenBy(hit => hit.Candidate.SourcePath, StringComparer.Ordinal)
+            .DistinctBy(hit => hit.Node.RelativePath)
+            .Take(limit)
+            .Select(hit => ToResult(hit.Node, hit.Node.Metadata.Title ?? Path.GetFileName(hit.Node.RelativePath), hit.Candidate))
+            .ToArray();
+    }
+
+    private async IAsyncEnumerable<SearchableArtifact> ReadArtifactsAsync(
+        MemoryNode node, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var directory = Path.Combine(node.FullPath, "artifacts");
+        foreach (var path in fileSystemService.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            RepositoryPathGuard.EnsureContainedPath(node.FullPath, path);
+            if (IsSearchableArtifact(path))
+            {
+                var relative = Path.GetRelativePath(directory, path).Replace(Path.DirectorySeparatorChar, '/');
+                yield return new SearchableArtifact(node, $"artifacts/{relative}",
+                    await ReadArtifactContentAsync(fileSystemService, path, cancellationToken));
+            }
+        }
     }
 
     private static IEnumerable<(string FileName, string Content)> EnumerateNodeFiles(MemoryNode node)
@@ -267,7 +314,10 @@ public sealed class SearchService(
         MemoryNode node,
         string title,
         IReadOnlyList<SnippetCandidate> candidates) =>
-        candidates.Select(candidate => new SearchResult
+        candidates.Select(candidate => ToResult(node, title, candidate)).ToArray();
+
+    private static SearchResult ToResult(MemoryNode node, string title, SnippetCandidate candidate) =>
+        new()
         {
             RelativePath = node.RelativePath,
             Title = title,
@@ -279,7 +329,7 @@ public sealed class SearchService(
             EndLine = RetrievalPipeline.ToSourceLine(node, candidate.MatchedFile, candidate.EndLine),
             Score = candidate.Score,
             ScoreBreakdown = candidate.Breakdown,
-        }).ToArray();
+        };
 
     private static bool IsSearchableArtifact(string path)
     {

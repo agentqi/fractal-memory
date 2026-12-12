@@ -108,11 +108,14 @@ The scripts require Python 3.11+ in addition to the .NET SDK. See the [quickstar
 - `fm open projects/fractal-memory-cli`
 - `fm open projects/fractal-memory-cli --depth 2`
 - `fm search "context bloat"`
+- `fm search "design constraints" --scope research --artifacts`
 - `fm export projects/fractal-memory-cli --mode compact`
 - `fm handoff create projects/fractal-memory-cli`
 - `fm recent`
 - `fm index refresh`
 - `fm validate`
+
+Use `--artifacts` to search Markdown and HTML attachments across the selected scope. FractalMem ranks full artifacts using corpus term frequency and passage relevance and returns the best match per node.
 
 ## Capture, Maintain and Resume Memory
 
@@ -246,7 +249,7 @@ The capture, freshness, context, resume, repair and import tools are documented 
 Tools:
 
 - `memory_open(path, depth?, view?)`
-- `memory_search(query, limit?, scope?)`
+- `memory_search(query, limit?, scope?, artifactsOnly?)`
 - `memory_recent(days?, limit?, scope?)`
 - `memory_export(path, mode?)`
 - `memory_handoff_create(path)`

@@ -8,6 +8,35 @@ namespace FractalMemory.Core.Tests;
 public sealed class RetrievalRegressionTests
 {
     [Fact]
+    public async Task ArtifactCorpusSearchRanksWholeSourcesAndReturnsOneHitPerScopedNode()
+    {
+        using var repository = await RegressionRepository.CreateAsync();
+        await repository.CreateNodeAsync("research/coherent");
+        await repository.CreateNodeAsync("research/distractor");
+        await repository.CreateNodeAsync("projects/outside");
+        await repository.WriteAsync("research/coherent/artifacts/z-context.md",
+            "The celadon collector holds the samples.\nThe team checked two storage canisters.\nQuartz liners keep them dry.");
+        await repository.WriteAsync("research/coherent/artifacts/a-note.md", "The team checked the celadon collection.");
+        await repository.WriteAsync("research/distractor/artifacts/notes.md",
+            string.Join(' ', Enumerable.Repeat("The collector visited different places.", 45)));
+        await repository.WriteAsync("projects/outside/artifacts/notes.md", "Celadon collector quartz canister.");
+
+        var search = repository.Get<ISearchService>();
+        var results = await search.SearchArtifactsAsync(repository.Root,
+            "What quartz canister did the celadon collector use?", repository.Token,
+            scope: "research");
+
+        Assert.Equal(["research/coherent", "research/distractor"], results.Select(hit => hit.RelativePath));
+        var hit = results[0];
+        Assert.Equal("research/coherent/artifacts/z-context.md", hit.SourcePath);
+        Assert.InRange(hit.StartLine!.Value, 1, 3);
+        Assert.Contains("Quartz liners", hit.Snippet);
+        Assert.True(hit.ScoreBreakdown["artifact_bm25"] > 0);
+        Assert.Empty(await search.SearchArtifactsAsync(repository.Root, "What did you use?", repository.Token,
+            scope: "projects/missing"));
+    }
+
+    [Fact]
     public async Task TemplateStateIsReadableAndCitedInOpenExportAndHandoff()
     {
         using var repository = await RegressionRepository.CreateAsync();

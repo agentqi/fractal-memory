@@ -54,6 +54,14 @@ public sealed class SearchUseCase(ISearchService searchService)
         int? limit = null,
         string? scope = null) =>
         searchService.SearchAsync(workingDirectory, query, cancellationToken, limit, scope);
+
+    public Task<IReadOnlyList<SearchResult>> SearchArtifactsAsync(
+        string workingDirectory,
+        string query,
+        CancellationToken cancellationToken,
+        int? limit = null,
+        string? scope = null) =>
+        searchService.SearchArtifactsAsync(workingDirectory, query, cancellationToken, limit, scope);
 }
 
 public sealed class ExportUseCase(IExportService exportService)
