@@ -4,7 +4,6 @@ using System.Text.Json;
 using FractalMemory.Core.Application.Services;
 using FractalMemory.Core.Domain.Models;
 using FractalMemory.Core.Infrastructure.Files;
-using FractalMemory.Core.Infrastructure.Search;
 using YamlDotNet.Serialization;
 
 namespace FractalMemory.Core.Infrastructure.Indexing;
@@ -13,7 +12,6 @@ public sealed class IndexService(
     IRepositoryService repositoryService,
     INodeService nodeService,
     IFileSystemService fileSystemService,
-    IStructuredMemoryService structuredMemoryService,
     IClock clock) : IIndexService
 {
     internal static readonly JsonSerializerOptions JsonOptions = new()
@@ -184,14 +182,12 @@ public sealed class IndexService(
         }
     }
 
-    private NodeCacheDocument BuildCacheDocument(MemoryNode node, IReadOnlyDictionary<string, string> hashes)
+    private static NodeCacheDocument BuildCacheDocument(MemoryNode node, IReadOnlyDictionary<string, string> hashes)
     {
-        var evidence = RetrievalPipeline.BuildNodeEvidenceResults(node, 4);
         return new NodeCacheDocument
         {
             RelativePath = node.RelativePath,
             Metadata = node.Metadata,
-            StateSchema = structuredMemoryService.Parse(node.StateContent, node.RelativePath),
             FileHashes = hashes.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal),
             SourceStartLines = node.SourceStartLines.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal),
             IndexFileName = node.IndexFileName,
@@ -205,34 +201,10 @@ public sealed class IndexService(
                 [node.TimelineFileName] = BuildCachedFile(node.TimelineContent),
                 [node.DecisionsFileName] = BuildCachedFile(node.DecisionsContent),
             },
-            Evidence = evidence.Select(result => new CachedEvidence
-            {
-                SourcePath = result.SourcePath,
-                MatchedFile = result.MatchedFile,
-                SectionHeading = result.SectionHeading,
-                Snippet = result.Snippet,
-                StartLine = result.StartLine,
-                EndLine = result.EndLine,
-                Score = result.Score,
-            }).ToList(),
         };
     }
 
-    private static CachedMarkdownFile BuildCachedFile(string content)
-    {
-        var sections = RetrievalPipeline.ParseSections(content);
-        return new CachedMarkdownFile
-        {
-            RawContent = content,
-            Sections = sections.Select(section => new CachedSection
-            {
-                Heading = section.Heading,
-                StartLine = section.StartLine,
-                EndLine = section.EndLine,
-                Lines = section.Lines.ToList(),
-            }).ToList(),
-        };
-    }
+    private static CachedMarkdownFile BuildCachedFile(string content) => new() { RawContent = content };
 
     internal static string Hash(string content)
     {
