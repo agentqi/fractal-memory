@@ -48,6 +48,8 @@ public sealed class MemoryNode
     public required string RelativePath { get; init; }
     public required string FullPath { get; init; }
     public required NodeMetadata Metadata { get; init; }
+    internal IReadOnlyDictionary<string, string> Originals { get; init; } = new Dictionary<string, string>();
+    public IReadOnlyList<string> Warnings { get; internal set; } = [];
     public string IndexFileName { get; init; } = "index.md";
     public string StateFileName { get; init; } = "state.md";
     public string TimelineFileName { get; init; } = "timeline.md";
@@ -79,6 +81,8 @@ public sealed class SearchResult
     public required string Title { get; init; }
     public required string MatchedFile { get; init; }
     public required string SourcePath { get; init; }
+    public string? ResourceUri => MatchedFile == "path" ? null :
+        $"memory://document/{Uri.EscapeDataString(RelativePath)}/{Uri.EscapeDataString(MatchedFile)}";
     public required string Snippet { get; init; }
     public string? SectionHeading { get; init; }
     public int? StartLine { get; init; }
@@ -150,6 +154,7 @@ public sealed class ParsedMarkdownDocument
 {
     public required NodeMetadata Metadata { get; init; }
     public required string Content { get; init; }
+    internal string? Original { get; init; }
     public bool HasFrontMatter { get; init; }
     public int ContentStartLine { get; init; } = 1;
     public string SourceHash { get; init; } = string.Empty;

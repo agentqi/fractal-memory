@@ -32,6 +32,9 @@ public sealed class McpRepositoryContext(IRepositoryService repositoryService) :
             return startDirectory;
         }
 
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(RepositoryRootEnvironmentVariable)))
+            throw new InvalidOperationException($"{RepositoryRootEnvironmentVariable} must point directly to a FractalMem repository or its .fractal-memory directory.");
+
         return repositoryService.FindRepositoryRoot(startDirectory)
             ?? throw new InvalidOperationException(
                 $"No FractalMemory repository found. Set {RepositoryRootEnvironmentVariable} to the repository root or launch the MCP server from a workspace inside the repository.");
@@ -73,6 +76,6 @@ public sealed class McpRepositoryContext(IRepositoryService repositoryService) :
         var startDirectory = string.IsNullOrWhiteSpace(configured)
             ? Environment.CurrentDirectory
             : configured.Trim();
-        return Path.GetFullPath(startDirectory);
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(startDirectory));
     }
 }

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Added batch state previews, hash-checked capture and optional single-revision undo to the CLI and MCP server.
+- Added field and decision comparisons to resume, with workspace information and opt-in Git hints.
+- Added plain-text artifact search, match-centered excerpts, source links, current-only filtering and a configurable number of results per node.
+- Protected Markdown section boundaries, Unix file modes, explicit project selection and handoff consistency across concurrent edits.
+- Improved validation and repair of lifecycle metadata and indexes. Cache format 4 drops redundant data and supports incremental refresh on edits.
+
 - Preserved curated decisions, custom summaries, heading aliases and thematic breaks in context and exports.
 - Diagnosed damaged decision metadata without breaking retrieval; decision writes remain strict.
 - Reused loaded node/handoff data on resume, marked template guidance explicitly and added human-readable workflow output.
@@ -13,7 +19,7 @@
 - Added bounded context packs and node-scoped resumption with handoff source-hash comparisons.
 - Added preview-first single-note import with source preservation, duplicate/conflict detection and atomic node staging.
 - Added doctor/index repair, CLI JSON output and actionable MCP validation errors.
-- Shared source-aware heading parsing across workflows and retrieval; ignored legacy scaffold guidance as recorded knowledge and upgraded derived caches to format 3.
+- Shared source-aware heading parsing across workflows and retrieval. Excluded legacy scaffold guidance from recorded knowledge.
 - Preserved HTML inline word boundaries and excluded staging/archive/artifact trees consistently from discovery, recent activity and validation.
 - Existing repositories: older templates wrote `indexing.refresh_on_write: false`, which was previously ignored. Set it to `true` for automatic refresh, then run `fm index refresh`; explicit `false` remains respected. Missing settings now default to `true`, and validation explains this migration when indexes are stale.
 - Search/recent scopes use canonical node segments (lowercase letters, digits and hyphens); `./projects`, underscores and dotted segments are rejected. Rename noncanonical manual directories reported by validation before using them as scopes. Search limits must be positive; omit the limit to use the configured default.

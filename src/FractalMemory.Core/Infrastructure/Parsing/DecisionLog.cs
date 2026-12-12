@@ -18,6 +18,12 @@ public static class DecisionLog
         catch (InvalidOperationException) { return []; }
     }
 
+    internal static bool TryRead(string content, out IReadOnlyList<DecisionEntry> entries, bool hasFrontMatter = false)
+    {
+        try { entries = Parse(content, hasFrontMatter); return true; }
+        catch (InvalidOperationException) { entries = []; return false; }
+    }
+
     public static IReadOnlyList<DecisionEntry> Parse(string content, bool hasFrontMatter = true)
     {
         var entries = new List<DecisionEntry>();

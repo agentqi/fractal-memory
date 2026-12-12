@@ -30,6 +30,7 @@ public sealed class YamlFrontMatterParser : IFrontMatterParser
             {
                 Metadata = new NodeMetadata(),
                 Content = normalized,
+                Original = markdown,
                 HasFrontMatter = false,
                 SourceHash = sourceHash,
             };
@@ -53,6 +54,7 @@ public sealed class YamlFrontMatterParser : IFrontMatterParser
         {
             Metadata = MapMetadata(data ?? []),
             Content = body.Trim(),
+            Original = markdown,
             HasFrontMatter = true,
             ContentStartLine = 1 + normalized[..contentOffset].Count(character => character == '\n'),
             SourceHash = sourceHash,
@@ -253,7 +255,8 @@ public sealed class YamlFrontMatterParser : IFrontMatterParser
             return fallback;
         }
 
-        return Enum.TryParse<TEnum>(value.ToString(), true, out var parsed) ? parsed : fallback;
+        return Enum.TryParse<TEnum>(value.ToString(), true, out var parsed) && Enum.IsDefined(typeof(TEnum), parsed)
+            ? parsed : throw new InvalidOperationException($"Invalid {key} in document metadata.");
     }
 
     private static DateTimeOffset? ParseDate(IReadOnlyDictionary<object, object?> source, string key)
@@ -265,6 +268,6 @@ public sealed class YamlFrontMatterParser : IFrontMatterParser
 
         return DateTimeOffset.TryParse(value.ToString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
             ? parsed
-            : null;
+            : throw new InvalidOperationException($"Invalid {key} timestamp in document metadata.");
     }
 }

@@ -10,6 +10,26 @@ namespace FractalMemory.Cli.Tests;
 public sealed class McpResourcesTests
 {
     [Fact]
+    public async Task ExplicitRootCannotFallBackToParent()
+    {
+        using var provider = CreateProvider();
+        var repository = provider.GetRequiredService<IRepositoryService>();
+        var temp = CreateTempDirectory();
+        var original = Environment.GetEnvironmentVariable("FRACTALMEM_REPOSITORY_ROOT");
+        try
+        {
+            await repository.InitializeAsync(temp, TestContext.Current.CancellationToken);
+            Environment.SetEnvironmentVariable("FRACTALMEM_REPOSITORY_ROOT", Path.Combine(temp, "missing"));
+            Assert.Throws<InvalidOperationException>(() => new McpRepositoryContext(repository).GetRepositoryRoot());
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("FRACTALMEM_REPOSITORY_ROOT", original);
+            Directory.Delete(temp, true);
+        }
+    }
+
+    [Fact]
     public async Task ResourceContextUsesConfiguredRepositoryRoot()
     {
         using var provider = CreateProvider();

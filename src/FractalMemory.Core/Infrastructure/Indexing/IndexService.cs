@@ -4,7 +4,6 @@ using System.Text.Json;
 using FractalMemory.Core.Application.Services;
 using FractalMemory.Core.Domain.Models;
 using FractalMemory.Core.Infrastructure.Files;
-using FractalMemory.Core.Infrastructure.Search;
 using YamlDotNet.Serialization;
 
 namespace FractalMemory.Core.Infrastructure.Indexing;
@@ -13,7 +12,6 @@ public sealed class IndexService(
     IRepositoryService repositoryService,
     INodeService nodeService,
     IFileSystemService fileSystemService,
-    IStructuredMemoryService structuredMemoryService,
     IClock clock) : IIndexService
 {
     internal static readonly JsonSerializerOptions JsonOptions = new()
@@ -23,16 +21,40 @@ public sealed class IndexService(
 
     private static readonly ISerializer YamlSerializer = new SerializerBuilder().Build();
 
-    public async Task RefreshAsync(string workingDirectory, CancellationToken cancellationToken)
+    public Task RefreshAsync(string workingDirectory, CancellationToken cancellationToken) =>
+        RefreshCoreAsync(workingDirectory, null, cancellationToken);
+
+    public Task RefreshNodeAsync(string workingDirectory, string nodePath, CancellationToken cancellationToken) =>
+        RefreshCoreAsync(workingDirectory, nodePath, cancellationToken);
+
+    private async Task RefreshCoreAsync(string workingDirectory, string? nodePath, CancellationToken cancellationToken)
     {
         var repositoryRoot = repositoryService.FindRepositoryRoot(workingDirectory)
             ?? throw new InvalidOperationException("No FractalMemory repository found.");
 
         var config = await repositoryService.LoadConfigAsync(repositoryRoot, cancellationToken);
         var storageRoot = repositoryService.GetStorageRoot(repositoryRoot);
-        var fingerprint = NodeService.ComputeNodeFingerprintForCache(fileSystemService, storageRoot, config.Handoffs.Directory);
+        var locks = RepositoryPathGuard.CreateContainedDirectory(storageRoot, "indexes/locks", fileSystemService);
+        await using var lease = await RepositoryLock.AcquireAsync(storageRoot, Path.Combine(locks, "refresh.lock"), cancellationToken);
+        var indexRoot = RepositoryPathGuard.ResolveContainedPath(storageRoot, "indexes");
+
+        // Section, append and review writes leave titles, aliases and tags unchanged.
+        // Preserve the other source hashes so unrelated manual edits still invalidate the listing.
+        if (nodePath is not null)
+        {
+            var manifest = await LoadManifestAsync(RepositoryPathGuard.ResolveContainedPath(indexRoot, "cache/manifest.json"), cancellationToken);
+            if (manifest.FormatVersion == IndexCacheManifest.CurrentFormatVersion && manifest.Nodes.ContainsKey(nodePath) &&
+                manifest.Nodes.Values.All(entry => entry?.FileHashes is not null && entry.FileHashes.Values.All(h => h is not null)))
+            {
+                var node = await nodeService.GetNodeAsync(repositoryRoot, nodePath, cancellationToken);
+                await RefreshCacheAsync(indexRoot, [node], null, cancellationToken, manifest);
+                return;
+            }
+        }
+
+        var fingerprint = await NodeService.ComputeFingerprintAsync(fileSystemService, storageRoot, config.Handoffs.Directory, cancellationToken);
         var nodes = await nodeService.GetAllNodesAsync(repositoryRoot, cancellationToken, bypassCache: true);
-        if (fingerprint != NodeService.ComputeNodeFingerprintForCache(fileSystemService, storageRoot, config.Handoffs.Directory))
+        if (fingerprint != await NodeService.ComputeFingerprintAsync(fileSystemService, storageRoot, config.Handoffs.Directory, cancellationToken))
         {
             throw new InvalidOperationException("Memory files changed during index refresh. Retry the refresh.");
         }
@@ -70,7 +92,6 @@ public sealed class IndexService(
         var aliasOutput = aliases.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<string>)pair.Value.OrderBy(item => item, StringComparer.Ordinal).ToArray(), StringComparer.Ordinal);
         var tagOutput = tags.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<string>)pair.Value.OrderBy(item => item, StringComparer.Ordinal).ToArray(), StringComparer.Ordinal);
 
-        var indexRoot = RepositoryPathGuard.ResolveContainedPath(storageRoot, "indexes");
         await fileSystemService.WriteAllTextAsync(RepositoryPathGuard.ResolveContainedPath(indexRoot, "aliases.yaml"), YamlSerializer.Serialize(aliasOutput), cancellationToken);
         await fileSystemService.WriteAllTextAsync(RepositoryPathGuard.ResolveContainedPath(indexRoot, "tags.yaml"), YamlSerializer.Serialize(tagOutput), cancellationToken);
         await fileSystemService.WriteAllTextAsync(RepositoryPathGuard.ResolveContainedPath(indexRoot, "paths.yaml"), YamlSerializer.Serialize(paths), cancellationToken);
@@ -78,7 +99,8 @@ public sealed class IndexService(
         await RefreshCacheAsync(indexRoot, nodes, fingerprint, cancellationToken);
     }
 
-    private async Task RefreshCacheAsync(string indexRoot, IReadOnlyList<MemoryNode> nodes, string fingerprint, CancellationToken cancellationToken)
+    private async Task RefreshCacheAsync(string indexRoot, IReadOnlyList<MemoryNode> nodes, string? fingerprint,
+        CancellationToken cancellationToken, IndexCacheManifest? incremental = null)
     {
         var cacheRoot = RepositoryPathGuard.ResolveContainedPath(indexRoot, "cache");
         var nodeCacheRoot = RepositoryPathGuard.ResolveContainedPath(cacheRoot, "nodes");
@@ -86,8 +108,8 @@ public sealed class IndexService(
         fileSystemService.CreateDirectory(nodeCacheRoot);
 
         var manifestPath = RepositoryPathGuard.ResolveContainedPath(cacheRoot, "manifest.json");
-        var manifest = await LoadManifestAsync(manifestPath, cancellationToken);
-        var nextEntries = new Dictionary<string, IndexCacheManifestEntry>(StringComparer.Ordinal);
+        var manifest = incremental ?? await LoadManifestAsync(manifestPath, cancellationToken);
+        var nextEntries = incremental?.Nodes ?? new Dictionary<string, IndexCacheManifestEntry>(StringComparer.Ordinal);
 
         foreach (var node in nodes)
         {
@@ -133,7 +155,8 @@ public sealed class IndexService(
         {
             FormatVersion = IndexCacheManifest.CurrentFormatVersion,
             RefreshedAt = clock.UtcNow,
-            Fingerprint = fingerprint,
+            Fingerprint = fingerprint ?? NodeService.Fingerprint(nextEntries.SelectMany(entry =>
+                entry.Value.FileHashes.Select(pair => KeyValuePair.Create($"{entry.Key}/{pair.Key}", pair.Value)))),
             Nodes = nextEntries,
         };
         var manifestJson = JsonSerializer.Serialize(nextManifest, JsonOptions);
@@ -159,14 +182,12 @@ public sealed class IndexService(
         }
     }
 
-    private NodeCacheDocument BuildCacheDocument(MemoryNode node, IReadOnlyDictionary<string, string> hashes)
+    private static NodeCacheDocument BuildCacheDocument(MemoryNode node, IReadOnlyDictionary<string, string> hashes)
     {
-        var evidence = RetrievalPipeline.BuildNodeEvidenceResults(node, 4);
         return new NodeCacheDocument
         {
             RelativePath = node.RelativePath,
             Metadata = node.Metadata,
-            StateSchema = structuredMemoryService.Parse(node.StateContent, node.RelativePath),
             FileHashes = hashes.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal),
             SourceStartLines = node.SourceStartLines.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal),
             IndexFileName = node.IndexFileName,
@@ -180,34 +201,10 @@ public sealed class IndexService(
                 [node.TimelineFileName] = BuildCachedFile(node.TimelineContent),
                 [node.DecisionsFileName] = BuildCachedFile(node.DecisionsContent),
             },
-            Evidence = evidence.Select(result => new CachedEvidence
-            {
-                SourcePath = result.SourcePath,
-                MatchedFile = result.MatchedFile,
-                SectionHeading = result.SectionHeading,
-                Snippet = result.Snippet,
-                StartLine = result.StartLine,
-                EndLine = result.EndLine,
-                Score = result.Score,
-            }).ToList(),
         };
     }
 
-    private static CachedMarkdownFile BuildCachedFile(string content)
-    {
-        var sections = RetrievalPipeline.ParseSections(content);
-        return new CachedMarkdownFile
-        {
-            RawContent = content,
-            Sections = sections.Select(section => new CachedSection
-            {
-                Heading = section.Heading,
-                StartLine = section.StartLine,
-                EndLine = section.EndLine,
-                Lines = section.Lines.ToList(),
-            }).ToList(),
-        };
-    }
+    private static CachedMarkdownFile BuildCachedFile(string content) => new() { RawContent = content };
 
     internal static string Hash(string content)
     {

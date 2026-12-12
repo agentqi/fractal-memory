@@ -23,7 +23,23 @@ public sealed class LocalFileSystemService : IFileSystemService
         var temporaryPath = Path.Combine(directory, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
         try
         {
-            await File.WriteAllTextAsync(temporaryPath, content, cancellationToken);
+            var options = new FileStreamOptions
+            {
+                Mode = FileMode.CreateNew,
+                Access = FileAccess.Write,
+                Share = FileShare.None,
+                Options = FileOptions.Asynchronous,
+            };
+            if (!OperatingSystem.IsWindows())
+                options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+
+            await using (var stream = new FileStream(temporaryPath, options))
+            await using (var writer = new StreamWriter(stream))
+                await writer.WriteAsync(content.AsMemory(), cancellationToken);
+
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!OperatingSystem.IsWindows() && File.Exists(path))
+                File.SetUnixFileMode(temporaryPath, File.GetUnixFileMode(path));
             File.Move(temporaryPath, path, overwrite: true);
         }
         finally

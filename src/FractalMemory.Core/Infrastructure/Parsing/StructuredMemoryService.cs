@@ -78,8 +78,8 @@ public sealed partial class StructuredMemoryService : IStructuredMemoryService
             .DistinctBy(source => $"{source.SourcePath}|{source.SectionHeading}|{source.Excerpt}")
             .ToArray();
 
-        var managedDecisions = DecisionLog.Read(node.DecisionsContent, hasFrontMatter: false);
-        var logDecisions = managedDecisions.Count > 0
+        var valid = DecisionLog.TryRead(node.DecisionsContent, out var managedDecisions);
+        IReadOnlyList<string> logDecisions = !valid ? [] : managedDecisions.Count > 0
             ? managedDecisions.Where(d => d.Status == "active").Select(d => d.Content).ToArray()
             : parsedDecisions.KeyDecisionsInForce.Count > 0
                 ? parsedDecisions.KeyDecisionsInForce
@@ -141,7 +141,7 @@ public sealed partial class StructuredMemoryService : IStructuredMemoryService
     private static Dictionary<string, List<string>> ParseSections(string markdown)
     {
         var sections = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var section in MemoryMarkdown.Sections(markdown, hasFrontMatter: false))
+        foreach (var section in MemoryMarkdown.WorkingSections(markdown, hasFrontMatter: false))
             FlushSection(sections, SectionKey(section.Title), section.Content.Split('\n').ToList());
         return sections;
     }
@@ -155,7 +155,7 @@ public sealed partial class StructuredMemoryService : IStructuredMemoryService
 
         var content = lines
             .Select(line => line.Trim())
-            .Where(line => !string.IsNullOrWhiteSpace(line))
+            .Where(line => !string.IsNullOrWhiteSpace(line) && !line.StartsWith('#'))
             .ToList();
 
         if (content.Count == 0)
@@ -165,6 +165,8 @@ public sealed partial class StructuredMemoryService : IStructuredMemoryService
 
         sections[key] = content;
     }
+
+    internal static bool IsWorkingField(string heading) => HeadingMap.ContainsValue(SectionKey(heading));
 
     public static string SectionKey(string heading)
     {

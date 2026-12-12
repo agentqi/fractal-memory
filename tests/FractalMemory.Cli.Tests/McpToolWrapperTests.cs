@@ -44,11 +44,12 @@ public sealed class McpToolWrapperTests
             new StubValidationService(),
             context);
 
-        var response = await tools.MemorySearch("alpha", limit: 1, scope: "projects/", cancellationToken: TestContext.Current.CancellationToken);
+        var response = await tools.MemorySearch("alpha", limit: 1, scope: "projects/", cancellationToken: TestContext.Current.CancellationToken, artifactsOnly: true);
 
         Assert.Equal("/repo-root", searchService.LastWorkingDirectory);
         Assert.Equal(1, searchService.LastLimit);
         Assert.Equal("projects/", searchService.LastScope);
+        Assert.True(searchService.LastArtifactsOnly);
         Assert.Equal(2, response.Results.Count);
     }
 
@@ -58,6 +59,13 @@ public sealed class McpToolWrapperTests
         public int? LastLimit { get; private set; }
 
         public string? LastScope { get; private set; }
+        public bool LastArtifactsOnly { get; private set; }
+
+        public Task<IReadOnlyList<SearchResult>> SearchArtifactsAsync(string workingDirectory, string query, CancellationToken cancellationToken, int? limit = null, string? scope = null)
+        {
+            LastArtifactsOnly = true;
+            return SearchAsync(workingDirectory, query, cancellationToken, limit, scope);
+        }
 
         public Task<IReadOnlyList<SearchResult>> SearchAsync(string workingDirectory, string query, CancellationToken cancellationToken, int? limit = null, string? scope = null)
         {

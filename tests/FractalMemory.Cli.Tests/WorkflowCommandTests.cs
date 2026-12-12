@@ -47,6 +47,8 @@ public sealed class WorkflowCommandTests
             Assert.True((await Run("doctor", "--repair")).GetProperty("indexesRebuilt").GetBoolean());
             var sourceFile = Path.Combine(root, "note.txt");
             await File.WriteAllTextAsync(sourceFile, "A source note.", TestContext.Current.CancellationToken);
+            var preview = await Run("import", sourceFile, "projects/import");
+            Assert.Equal("note.txt", preview.GetProperty("sourceName").GetString());
             foreach (var (arguments, expected) in new (string[], string)[]
             {
                 (["doctor"], "Use 'fm doctor --repair'"),

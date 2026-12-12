@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using FractalMemory.Core.Application.Services;
 using FractalMemory.Core.Domain.Models;
 using FractalMemory.Core.Domain.Rules;
@@ -16,8 +17,19 @@ public sealed class SearchService(
     private static readonly IDeserializer PathIndexDeserializer = new DeserializerBuilder().Build();
     private static readonly string[] NodeContractFileNames = ["index", "state", "timeline", "decisions"];
 
-    public async Task<IReadOnlyList<SearchResult>> SearchAsync(string workingDirectory, string query, CancellationToken cancellationToken, int? limit = null, string? scope = null)
+    public Task<IReadOnlyList<SearchResult>> SearchAsync(
+        string workingDirectory, string query, CancellationToken cancellationToken, int? limit = null, string? scope = null) =>
+        SearchWithOptionsAsync(workingDirectory, query, cancellationToken, limit, scope, artifactsOnly: false);
+
+    public Task<IReadOnlyList<SearchResult>> SearchArtifactsAsync(
+        string workingDirectory, string query, CancellationToken cancellationToken, int? limit = null, string? scope = null) =>
+        SearchWithOptionsAsync(workingDirectory, query, cancellationToken, limit, scope, artifactsOnly: true);
+
+    public async Task<IReadOnlyList<SearchResult>> SearchWithOptionsAsync(
+        string workingDirectory, string query, CancellationToken cancellationToken, int? limit, string? scope, bool artifactsOnly,
+        bool currentOnly = false, int perNode = 1)
     {
+        if (perNode is < 1 or > 20) throw new ArgumentOutOfRangeException(nameof(perNode), "Per-node limit must be 1–20.");
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         if (limit is <= 0)
         {
@@ -28,10 +40,19 @@ public sealed class SearchService(
             ?? throw new InvalidOperationException("No FractalMemory repository found.");
         var config = await repositoryService.LoadConfigAsync(repositoryRoot, cancellationToken);
         var normalizedScope = NormalizeScope(scope);
+        var terms = artifactsOnly ? ArtifactCorpusRanker.QueryTerms(query) : null;
+        if (terms is { Count: 0 }) return [];
         var nodes = await nodeService.GetAllNodesAsync(repositoryRoot, cancellationToken, scope: normalizedScope);
+        if (currentOnly) nodes = nodes.Where(n => n.Metadata.Status != Domain.Enums.NodeStatus.Archived).ToArray();
+        var effectiveLimit = limit ?? config.Retrieval.DiagnosticTopK;
+        if (artifactsOnly)
+        {
+            return await SearchArtifactCorpusAsync(nodes, terms!, config.Retrieval.MaxSnippetLines, effectiveLimit, perNode, cancellationToken);
+        }
+
         var profile = RetrievalPipeline.BuildQueryProfile(query);
 
-        var perNodeBests = new SearchResult?[nodes.Count];
+        var perNodeBests = new IReadOnlyList<SearchResult>[nodes.Count];
         await Parallel.ForEachAsync(
             Enumerable.Range(0, nodes.Count),
             new ParallelOptions { CancellationToken = cancellationToken },
@@ -41,13 +62,12 @@ public sealed class SearchService(
                     nodes[index],
                     profile,
                     query,
-                    config.Retrieval.MaxSnippetLines,
+                    config.Retrieval.MaxSnippetLines, currentOnly, perNode,
                     token);
             });
 
-        var results = perNodeBests.Where(item => item is not null).Cast<SearchResult>().ToList();
+        var results = perNodeBests.SelectMany(items => items);
 
-        var effectiveLimit = limit ?? config.Retrieval.DiagnosticTopK;
         return results
             .OrderByDescending(result => result.Score)
             .ThenByDescending(result => FileTypePriority(result.MatchedFile))
@@ -135,11 +155,11 @@ public sealed class SearchService(
 
     private sealed record RecentNodeFile(string RelativePath, string FileName, DateTimeOffset LastModified);
 
-    private async Task<SearchResult?> ScoreNodeAsync(
+    private async Task<IReadOnlyList<SearchResult>> ScoreNodeAsync(
         MemoryNode node,
         RetrievalQueryProfile profile,
         string query,
-        int maxSnippetLines,
+        int maxSnippetLines, bool currentOnly, int perNode,
         CancellationToken cancellationToken)
     {
         var title = node.Metadata.Title ?? Path.GetFileName(node.RelativePath);
@@ -201,41 +221,101 @@ public sealed class SearchService(
             });
         }
 
-        foreach (var (fileName, content) in EnumerateNodeFiles(node))
+        foreach (var (fileName, content) in EnumerateNodeFiles(node, currentOnly))
         {
             candidates.AddRange(ToResults(node, title, RetrievalPipeline.BuildSearchCandidates(
                 profile, node, title, fileName, content, maxSnippetLines)));
         }
 
-        var artifactsDirectory = Path.Combine(node.FullPath, "artifacts");
-        foreach (var artifact in fileSystemService.EnumerateFiles(artifactsDirectory, "*", SearchOption.AllDirectories))
+        if (!currentOnly)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            RepositoryPathGuard.EnsureContainedPath(node.FullPath, artifact);
-            if (!IsSearchableArtifact(artifact))
+            await foreach (var artifact in ReadArtifactsAsync(node, cancellationToken))
             {
-                continue;
+                candidates.AddRange(ToResults(node, title, RetrievalPipeline.BuildSearchCandidates(
+                    profile, node, title, artifact.FileName, artifact.Content, maxSnippetLines)));
             }
-
-            var content = await ReadArtifactContentAsync(fileSystemService, artifact, cancellationToken);
-            var relativeArtifact = Path.GetRelativePath(artifactsDirectory, artifact).Replace(Path.DirectorySeparatorChar, '/');
-            candidates.AddRange(ToResults(node, title, RetrievalPipeline.BuildSearchCandidates(
-                profile, node, title, $"artifacts/{relativeArtifact}", content, maxSnippetLines)));
         }
 
         return candidates
             .OrderByDescending(candidate => candidate.Score)
             .ThenByDescending(candidate => FileTypePriority(candidate.MatchedFile))
             .ThenBy(candidate => candidate.SourcePath, StringComparer.Ordinal)
-            .FirstOrDefault();
+            .DistinctBy(hit => (hit.SourcePath, hit.Snippet))
+            .Take(perNode).ToArray();
     }
 
-    private static IEnumerable<(string FileName, string Content)> EnumerateNodeFiles(MemoryNode node)
+    private async Task<IReadOnlyList<SearchResult>> SearchArtifactCorpusAsync(
+        IReadOnlyList<MemoryNode> nodes, HashSet<string> terms, int snippetLines, int limit, int perNode, CancellationToken cancellationToken)
+    {
+        var documents = new List<ArtifactCorpusRanker.ArtifactTerms>();
+        foreach (var node in nodes)
+        {
+            await foreach (var file in ReadArtifactsAsync(node, cancellationToken))
+                documents.Add(ArtifactCorpusRanker.Analyze(file, terms, cancellationToken));
+        }
+
+        if (documents.Count == 0) return [];
+        var hits = ArtifactCorpusRanker.Rank(documents, terms, cancellationToken)
+            .OrderByDescending(hit => hit.Candidate.Score)
+            .ThenBy(hit => hit.Candidate.SourcePath, StringComparer.Ordinal)
+            .GroupBy(hit => hit.Node.RelativePath)
+            .SelectMany(group => group.Take(perNode))
+            .OrderByDescending(hit => hit.Candidate.Score)
+            .ThenBy(hit => hit.Candidate.SourcePath, StringComparer.Ordinal)
+            .Take(limit)
+            .ToArray();
+        var results = new List<SearchResult>(hits.Length);
+        foreach (var hit in hits)
+        {
+            var path = RepositoryPathGuard.ResolveContainedPath(hit.Node.FullPath, hit.Candidate.MatchedFile);
+            var content = await ReadArtifactContentAsync(fileSystemService, path, cancellationToken);
+            if (MemoryMarkdown.Hash(content) != hit.Hash)
+                throw new InvalidOperationException("Artifact changed during search. Retry the search.");
+            var candidate = ArtifactCorpusRanker.Excerpt(hit.Candidate, content, terms, snippetLines);
+            results.Add(ToResult(hit.Node, hit.Node.Metadata.Title ?? Path.GetFileName(hit.Node.RelativePath), candidate));
+        }
+        return results;
+    }
+
+    private async IAsyncEnumerable<SearchableArtifact> ReadArtifactsAsync(
+        MemoryNode node, [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var directory = Path.Combine(node.FullPath, "artifacts");
+        foreach (var path in fileSystemService.EnumerateFiles(directory, "*", SearchOption.AllDirectories))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            RepositoryPathGuard.EnsureContainedPath(node.FullPath, path);
+            if (ImportedSourceRules.IsSupported(path))
+            {
+                var relative = Path.GetRelativePath(directory, path).Replace(Path.DirectorySeparatorChar, '/');
+                yield return new SearchableArtifact(node, $"artifacts/{relative}",
+                    await ReadArtifactContentAsync(fileSystemService, path, cancellationToken));
+            }
+        }
+    }
+
+    private static IEnumerable<(string FileName, string Content)> EnumerateNodeFiles(MemoryNode node, bool currentOnly)
     {
         yield return (node.IndexFileName, node.IndexContent);
         yield return (node.StateFileName, node.StateContent);
-        yield return (node.TimelineFileName, node.TimelineContent);
-        yield return (node.DecisionsFileName, node.DecisionsContent);
+        if (!currentOnly)
+        {
+            yield return (node.TimelineFileName, node.TimelineContent);
+            yield return (node.DecisionsFileName, node.DecisionsContent);
+            yield break;
+        }
+        if (!DecisionLog.TryRead(node.DecisionsContent, out var decisions)) yield break;
+        var active = decisions.Where(d => d.Status == "active").Select(d => $"Decision {d.Id}").ToHashSet();
+        // Preserve source line coordinates while withholding inactive history.
+        var lines = MemoryMarkdown.Knowledge(node.DecisionsContent).Split('\n');
+        var visible = new string[lines.Length];
+        foreach (var section in MemoryMarkdown.HeadingSections(node.DecisionsContent, hasFrontMatter: false))
+        {
+            if (!active.Contains(section.Title)) continue;
+            var start = section.StartLine - 1;
+            Array.Copy(lines, start, visible, start, section.EndLine - start);
+        }
+        yield return (node.DecisionsFileName, string.Join('\n', visible));
     }
 
     internal static IReadOnlyList<SearchResult> BuildNodeEvidence(MemoryNode node, int maxSnippetLines) =>
@@ -267,27 +347,22 @@ public sealed class SearchService(
         MemoryNode node,
         string title,
         IReadOnlyList<SnippetCandidate> candidates) =>
-        candidates.Select(candidate => new SearchResult
+        candidates.Select(candidate => ToResult(node, title, candidate)).ToArray();
+
+    private static SearchResult ToResult(MemoryNode node, string title, SnippetCandidate candidate) =>
+        new()
         {
             RelativePath = node.RelativePath,
             Title = title,
             MatchedFile = candidate.MatchedFile,
             SourcePath = candidate.SourcePath,
-            Snippet = candidate.Snippet.Length > 240 ? candidate.Snippet[..240] + "..." : candidate.Snippet,
+            Snippet = candidate.Snippet,
             SectionHeading = candidate.SectionHeading,
             StartLine = RetrievalPipeline.ToSourceLine(node, candidate.MatchedFile, candidate.StartLine),
             EndLine = RetrievalPipeline.ToSourceLine(node, candidate.MatchedFile, candidate.EndLine),
             Score = candidate.Score,
             ScoreBreakdown = candidate.Breakdown,
-        }).ToArray();
-
-    private static bool IsSearchableArtifact(string path)
-    {
-        var extension = Path.GetExtension(path);
-        return extension.Equals(".md", StringComparison.OrdinalIgnoreCase) ||
-            extension.Equals(".html", StringComparison.OrdinalIgnoreCase) ||
-            extension.Equals(".htm", StringComparison.OrdinalIgnoreCase);
-    }
+        };
 
     private async Task<IReadOnlyDictionary<string, string>> LoadPathTitlesAsync(string storageRoot, CancellationToken cancellationToken)
     {
@@ -320,7 +395,7 @@ public sealed class SearchService(
         foreach (var path in fileSystemService.EnumerateFiles(storageRoot, "*", SearchOption.AllDirectories))
         {
             RepositoryPathGuard.EnsureContainedPath(storageRoot, path);
-            if (!IsSearchableArtifact(path) || NodeService.IsExcludedNodeContent(storageRoot, path, handoffDirectory))
+            if (!NodeService.IsContentExtension(path) || NodeService.IsExcludedNodeContent(storageRoot, path, handoffDirectory))
             {
                 continue;
             }

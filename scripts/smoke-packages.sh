@@ -77,8 +77,13 @@ printf '%s\n' \
   '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"memory_validate","arguments":{}}}' \
   >&3
 IFS= read -r -t 15 validation_response <&4
-grep -Fq 'hasErrors' <<<"$validation_response"
-grep -Fq 'false' <<<"$validation_response"
+python3 -c '
+import json, sys
+reply = json.load(sys.stdin)
+result = reply["result"]
+if reply["id"] != 3 or "error" in reply or result.get("isError") or result["structuredContent"]["hasErrors"] is not False:
+    sys.exit("Expected a successful memory_validate response for a healthy repository")
+' <<<"$validation_response"
 
 printf '%s\n' \
   '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"memory_open","arguments":{"path":"projects/package-smoke","depth":3,"view":"State"}}}' \

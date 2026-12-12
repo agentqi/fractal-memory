@@ -10,8 +10,15 @@ public sealed class HumanFormatter : IHumanFormatter
     {
         MemoryDocument d => $"Source: {d.SourcePath}\nHash: {d.Hash}\n{d.Content}",
         MemoryWriteResult w => $"Saved {w.Document.SourcePath}\nHash: {w.Document.Hash}\n" + (w.DecisionId is { } id ? $"Decision: {id}\n" : "") + string.Join('\n', w.Warnings),
+        StateEdit e => $"{(e.Applied ? "Saved" : "Preview")} {e.SourcePath}\nHash: {e.Hash}\n" +
+            string.Join("\n", e.Changes.Select(c => $"## {c.Heading}\n- {c.Before.Replace("\n", "\n- ")}\n+ {c.After.Replace("\n", "\n+ ")}")) +
+            (e.Applied ? "" : "\nUse --apply to save.") +
+            (e.SuggestedHandoffPath is null ? "" : $"\nIf you are switching sessions, create a handoff for {e.SuggestedHandoffPath}.") + (e.Warnings.Count == 0 ? "" : "\n" + string.Join('\n', e.Warnings)),
         ContextPack c => c.Text,
-        ResumePacket r => r.Context.Text + $"\nLatest handoff: {r.LatestHandoff?.File ?? "none"}\n" +
+        ResumePacket r => $"Workspace: {r.Workspace?.Repository} / {r.Context.NodePath}" +
+            (r.Workspace?.Commit is null ? "" : $" ({r.Workspace.Branch} {r.Workspace.Commit})") + "\n" +
+            (r.SectionComparisonAvailable ? string.Concat(r.Changes.Select(change => $"- {change}\n")) :
+                "No section snapshot available for comparison.\n") + r.Context.Text + $"\nLatest handoff: {r.LatestHandoff?.File ?? "none"}\n" +
             (r.ComparisonAvailable ? "Changed contract files: " + string.Join(", ", r.ChangedFiles) : "No source snapshot available for comparison.") +
             "\n" + string.Join('\n', r.Attention.SelectMany(a => a.Reasons)),
         IReadOnlyList<NodeOverview> list => string.Join('\n', list.Select(n => $"{n.Path} [{n.Status}] {n.Title}")),
@@ -33,7 +40,7 @@ public sealed class HumanFormatter : IHumanFormatter
         $"Initialized FractalMem repository at {Path.Combine(repositoryRoot, ".fractal-memory")}";
 
     public string FormatNodeCreated(MemoryNode node) =>
-        $"Created node {node.RelativePath}";
+        string.Join(Environment.NewLine, new[] { $"Created node {node.RelativePath}" }.Concat(node.Warnings));
 
     public string FormatOpen(OpenNodeResult result)
     {
